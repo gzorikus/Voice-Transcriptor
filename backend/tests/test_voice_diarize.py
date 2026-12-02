@@ -8,8 +8,11 @@ completely.
 """
 
 import unittest
+from unittest import mock
 
 import numpy as np
+
+import backend.voice_cohort as voice_cohort
 
 from backend.voice_diarize import (
     BOOTSTRAP_WINDOWS,
@@ -211,3 +214,47 @@ class TheClaimTests(unittest.TestCase):
         self.assertTrue(scorer.claimed)
         after = scorer.diarizer.owner_similarity(voice_a[0])
         self.assertGreater(float(after), float(np.median(before)))
+
+
+class TheCohortTests(unittest.TestCase):
+    """The ruler and the track can disagree; the claim outranks both."""
+
+    def test_a_claim_outranks_the_cohort(self):
+        owner, other = unit(1), unit(2)
+        cohort = np.stack([unit(1000 + index) for index in range(40)])
+        scorer = DiarizedScorer(FakeEmbedder([owner]), owner, cohort=cohort)
+        scorer.set_owner(owner)
+        self.assertGreater(scorer(b"x"), 0.9)
+        stranger_scorer = DiarizedScorer(FakeEmbedder([other]), owner, cohort=cohort)
+        stranger_scorer.set_owner(owner)
+        self.assertLess(stranger_scorer(b"x"), 0.769)
+
+    def test_the_cohort_score_uses_the_track_the_window_matches(self):
+        first, second = unit(1), unit(2)
+        cohort = np.stack([unit(1000 + index) for index in range(40)])
+        seen = {}
+
+        def fake_z(vector, track, ruler):
+            seen["track"] = np.asarray(track)
+            return 0.0
+
+        with mock.patch.object(voice_cohort, "zscore", side_effect=fake_z):
+            scorer = DiarizedScorer(FakeEmbedder([second]), [first, second], cohort=cohort)
+            scorer(b"x")
+        np.testing.assert_allclose(seen["track"], second)
+
+    def test_a_cohort_that_disagrees_with_the_track_does_not_open(self):
+        owner, other = unit(1), unit(2)
+        cohort = np.stack([unit(1000 + index) for index in range(40)])
+        with mock.patch.object(voice_cohort, "zscore", return_value=2.0):
+            scorer = DiarizedScorer(
+                FakeEmbedder([other]), owner, cohort=cohort, closes={1: 0.5}
+            )
+            score = scorer(b"x")
+        self.assertLess(score, 0.769)
+
+    def test_the_cohort_is_cleaned_of_the_owner(self):
+        owner, other = unit(1), unit(2)
+        cohort = np.stack([owner] * 5 + [other] * 20)
+        scorer = DiarizedScorer(FakeEmbedder([]), owner, cohort=cohort)
+        self.assertEqual(scorer._cohort.shape[0], 20)

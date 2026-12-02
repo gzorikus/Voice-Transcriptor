@@ -83,6 +83,25 @@ def zscore(vector: Sequence[float] | np.ndarray, track: Sequence[float], cohort:
     return (raw - float(against.mean())) / spread
 
 
+def without_owner(
+    cohort: np.ndarray,
+    vectors: Iterable[Sequence[float] | np.ndarray],
+    near: float = IMPOSTOR_BELOW,
+) -> np.ndarray:
+    """The ruler with the owner's own versions taken out.
+
+    A take that was somebody else's when the ruler was built can be the owner's
+    after a later track; keeping it pulls the average stranger toward him and
+    lifts the window that should have been refused.
+    """
+    if cohort is None or cohort.size == 0:
+        return cohort
+    keep = np.ones(cohort.shape[0], dtype=bool)
+    for vector in vectors:
+        keep &= (cohort @ _unit(vector)) < near
+    return cohort[keep]
+
+
 def score_from_z(z: float) -> float:
     """The gate's [0, 1] scale, from the z: monotonic, so the pair keeps its order."""
     return float(1.0 / (1.0 + np.exp(-float(z))))

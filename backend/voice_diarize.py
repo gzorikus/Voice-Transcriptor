@@ -29,6 +29,8 @@ from typing import Any, Deque, List, Optional, Sequence, Tuple
 
 import numpy as np
 
+from backend.voice_cohort import without_owner
+
 #: How many recent windows the clustering looks at — about a minute at a 1 s
 #: hop. Long enough for both voices to appear, short enough that a voice which
 #: left the room stops shaping the decision.
@@ -74,6 +76,12 @@ TRACK_FLOOR = 0.45
 #: owner kept 87% but 7% of the stranger leaked in.
 DEFAULT_OPEN_MARGIN = 0.50
 DEFAULT_CLOSE_MARGIN = 0.42
+
+#: How far below a track's own close a window may sit while the cohort still
+#: calls it the owner. Measured 2026-12-03: the owner's quiet window sat at
+#: 0.394 and the stranger's phrase at 0.345, with the track's close at 0.411;
+#: half the gap is the margin.
+CONFLICT_MARGIN = 0.03
 
 
 def _pairs(profile: Any) -> Optional[list]:
@@ -342,6 +350,11 @@ class DiarizedScorer:
             slot: [_unit(np.asarray(item, dtype=np.float64).reshape(-1)) for item in items]
             for slot, items in (prototypes or {}).items()
         }
+        if self._cohort is not None:
+            owner_vectors = list(self._profiles)
+            for items in self._prototypes.values():
+                owner_vectors.extend(items)
+            self._cohort = without_owner(self._cohort, owner_vectors)
         self._last_margin: Optional[float] = None
         #: Score against every learned track, by slot, for the last window:
         #: the card draws these as the tracks matching right now.
@@ -398,17 +411,32 @@ class DiarizedScorer:
         # seconds (measured 2026-11-25). The absolute cosine to the tracks is the
         # one measure that does not move with who else is talking.
         best_slot, best = self._best_profile(vector)
+        if self._diarizer.claimed:
+            similarity = self._diarizer.owner_similarity(vector)
+            if similarity is not None:
+                self._last_margin = similarity
+                return float(np.clip(similarity, 0.0, 1.0))
         if self._cohort is not None:
             # The cohort is the identifier: with a ruler the score is comparable
             # across rooms and noise levels, and the room's own clustering adds
             # nothing but its own guesswork.
-            from backend.voice_cohort import score_from_z, zscore
+            from backend.voice_cohort import pair_from_z, score_from_z, zscore
 
-            z = zscore(vector, self._profiles[0], self._cohort)
+            index = self._track_slots.index(best_slot) if best_slot in self._track_slots else 0
+            z = zscore(vector, self._profiles[index], self._cohort)
             if z is None:
                 return best
             self._last_margin = z
-            return score_from_z(z)
+            score = score_from_z(z)
+            open_at, _ = pair_from_z()
+            track_close = self._closes.get(best_slot, TRACK_FLOOR)
+            if score > open_at and best < track_close - CONFLICT_MARGIN:
+                # The cohort says owner while the track says far below any
+                # owner window: two rulers disagree, and a guess at identity
+                # is the one outcome the owner ruled out.
+                self._last_margin = best
+                return best
+            return score
         if best < self._closes.get(best_slot, TRACK_FLOOR):
             self._last_margin = None
             return best

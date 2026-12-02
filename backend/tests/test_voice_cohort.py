@@ -16,6 +16,7 @@ from backend.voice_cohort import (
     pair_from_z,
     save,
     score_from_z,
+    without_owner,
     zscore,
 )
 
@@ -73,6 +74,21 @@ class TheRulerTests(unittest.TestCase):
         self.assertGreater(open_at, close_at)
         self.assertGreater(open_at, 0.5)
         self.assertAlmostEqual(score_from_z(0.0), 0.5, places=6)
+
+
+class TheOwnerCleanupTests(unittest.TestCase):
+    def test_the_owner_is_not_part_of_his_own_ruler(self):
+        owner, other = unit(1), unit(2)
+        cohort = np.stack([owner, owner, other, other])
+        cleaned = without_owner(cohort, [owner])
+        self.assertEqual(cleaned.shape[0], 2)
+
+    def test_the_cleaned_ruler_still_has_its_strangers(self):
+        owner = unit(1)
+        cohort = np.vstack([ruler(40), owner])
+        cleaned = without_owner(cohort, [owner])
+        self.assertEqual(cleaned.shape[0], 40)
+        self.assertGreater(zscore(owner, owner, cleaned), OPEN_Z)
 
 
 if __name__ == "__main__":
