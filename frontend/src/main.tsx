@@ -10442,6 +10442,9 @@ async function saveRecordingText(opts: {
   transcriptText: string;
   /** ./recording-save ``spokenText``. */
   spokenText?: string;
+  /** ./recording-save ``transcriptionError``: why a provider produced no
+   *  transcript, stored in History as a failure instead of "no speech". */
+  transcriptionError?: string;
   provider: string;
   model: string;
   language: string;
@@ -10492,6 +10495,7 @@ async function saveRecordingText(opts: {
     sourceText,
     transcriptText,
     spokenText: opts.spokenText === undefined ? undefined : opts.spokenText.trim(),
+    transcriptionError: opts.transcriptionError,
     provider: opts.provider,
     model: opts.model,
     language: opts.language,
@@ -10824,7 +10828,10 @@ $("retranscribeBtn").addEventListener("click", async () => {
         $("finalOutput").textContent = `${msg}${triedSuffix}${firstShort ? ` First: ${firstShort}.` : ""}`;
       } else {
         const tried = view.kind === "empty" && view.tried.length ? ` (tried: ${view.tried.join(", ")})` : "";
-        $("finalOutput").textContent = `Re-transcribe returned empty result${tried}.`;
+        const firstMsg = view.kind === "empty" && view.firstError !== undefined
+          ? (view.firstError instanceof Error ? view.firstError.message : String(view.firstError || "")).split("\n")[0].slice(0, 200).trim()
+          : "";
+        $("finalOutput").textContent = `Re-transcribe returned empty result${tried}.${firstMsg ? ` First: ${firstMsg}.` : ""}`;
       }
     }
   } catch (e) {
@@ -15214,6 +15221,7 @@ async function stopLive(
       provider === "deepgram" && recordedSec > 0 && recordedSec <= UI_TOKENS.finalize.shortRecordingMaxSec
         ? LIVE_SHORT_EMPTY_RECOVERY_TIMEOUT_MS
         : LIVE_DEFAULT_EMPTY_RECOVERY_TIMEOUT_MS;
+    let recoveryResult: SavedDecodeResult | null = null;
     const recoverFromEmptyTranscriptInner = async (reason: string, signal?: AbortSignal): Promise<string> => {
       await audioSaveApplied;
       console.log(`[trace recover] enter reason="${reason}" persistedRecordingName="${persistedRecordingName}" hasInMemoryFile=${!!transcribeInputFile}`);
@@ -15238,6 +15246,7 @@ async function stopLive(
           }, sessionUiToken);
         },
       });
+      recoveryResult = decoded;
       return decoded.text;
     };
     // Public helper: wraps the inner chain in a hard timeout so a
@@ -15419,7 +15428,23 @@ async function stopLive(
           `No final envelope (${failure}).`,
         );
         transcriptSource = transcriptRaw ? "ondisk-fallback" : "none";
-        if (!transcriptRaw) transcriptionFailure = explainNetworkError(failure, "Couldn't transcribe");
+        if (!transcriptRaw) {
+          const view = recoveryResult ? savedDecodeFailureView(recoveryResult) : null;
+          if (view?.kind === "error") {
+            const msg = explainNetworkError(view.error, "Couldn't transcribe", {
+              suggestLocalFallback: !view.localTried,
+            });
+            const firstMsg = view.firstError === undefined
+              ? ""
+              : view.firstError instanceof Error ? view.firstError.message : String(view.firstError || "");
+            const firstShort = firstMsg.split("\n")[0].slice(0, 200).trim();
+            transcriptionFailure = `${msg}${firstShort ? ` First: ${firstShort}.` : ""}`;
+          } else if (view?.kind === "empty" && view.firstError !== undefined) {
+            transcriptionFailure = explainNetworkError(view.firstError, "Couldn't transcribe");
+          } else {
+            transcriptionFailure = explainNetworkError(failure, "Couldn't transcribe");
+          }
+        }
         patchCurrentRecordingSummary({
           title: provisionalTitle,
           status: transcriptRaw
@@ -15640,6 +15665,7 @@ async function stopLive(
       spokenTranscript: plainTranscriptRaw,
       transcriptText: transcriptRaw,
       provider,
+      transcriptionError: transcriptionFailure,
     });
     patchCurrentRecordingSummary({
       title,

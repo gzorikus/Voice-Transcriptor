@@ -25,19 +25,3 @@ when it is picked up, and then it is planned like any other change.
 - **Would touch.** The FSM, the final envelope
   (`contracts/live-final-envelope.json`), and the renderer's one recording
   state line.
-
-## A provider failure is not silence
-
-- **The want.** A take whose provider could not be reached must say so, not
-  "No speech captured": the audio is safe, the words were spoken, and a
-  re-transcribe can recover them.
-- **State.** Not planned. A DNS or connection failure in the REST fallback is
-  logged and swallowed (`backend/http_retry.py` gives up after one attempt),
-  and the renderer's terminal phase is `no-speech`
-  (`frontend/src/main.tsx`). The live path's no-final fallback has the same
-  shape. Evidence: the 2026-12-03 02:33 take held 12 s of speech at -18 dBFS,
-  `api.deepgram.com` failed with `getaddrinfo`, and History's Re-transcribe
-  recovered the text.
-- **Would touch.** The retry policy for DNS and `ConnectionError`, a
-  provider-error phase in the final envelope, and the renderer's empty-copy
-  line.

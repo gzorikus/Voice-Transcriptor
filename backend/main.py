@@ -3385,7 +3385,7 @@ NO_SPEECH_PLACEHOLDER = "[No speech captured]"
 
 
 def _placeholder_source_text(
-    source_text: str, transcript_text: str, provider: str
+    source_text: str, transcript_text: str, provider: str, transcription_error: str = ""
 ) -> str:
     """The ONE rule for what an empty recognition writes to the file.
 
@@ -3400,6 +3400,9 @@ def _placeholder_source_text(
         return source_text
     if str(provider or "").strip().lower() == "none":
         return source_text
+    error = " ".join(str(transcription_error or "").split())[:240]
+    if error:
+        return f"[Transcription failed: {error}]"
     return NO_SPEECH_PLACEHOLDER
 
 
@@ -10767,6 +10770,7 @@ def _normalize_save_fields(
     model: object,
     language: object,
     spoken_text: object = None,
+    transcription_error: object = None,
 ) -> _SaveFields:
     """The text fields of a recording save, normalised ONCE for both save
     routes (BM-16): the title made one header line, the rest stripped,
@@ -10775,7 +10779,12 @@ def _normalize_save_fields(
     safe_provider = str(provider or "").strip()
     return _SaveFields(
         title=_normalize_recording_title(title),
-        source_text=_placeholder_source_text(str(source_text or "").strip(), safe_transcript, safe_provider),
+        source_text=_placeholder_source_text(
+            str(source_text or "").strip(),
+            safe_transcript,
+            safe_provider,
+            str(transcription_error or ""),
+        ),
         transcript_text=safe_transcript,
         provider=safe_provider,
         model=str(model or "").strip(),
@@ -10801,6 +10810,7 @@ def save_recording(
         model=payload.get("model"),
         language=payload.get("language"),
         spoken_text=payload.get("spoken_text"),
+        transcription_error=payload.get("transcription_error"),
     )
     title, source_text, transcript_text = fields.title, fields.source_text, fields.transcript_text
     provider, model, language = fields.provider, fields.model, fields.language
@@ -10864,6 +10874,7 @@ async def _save_recording_audio_source(
     screen_session_id: str = "",
     recorded_at_ms: float = 0.0,
     spoken_text: Optional[str] = None,
+    transcription_error: str = "",
 ) -> dict[str, Any]:
     """File a recording with its audio (save-with-audio, save-from-path).
 
@@ -10898,6 +10909,7 @@ async def _save_recording_audio_source(
         model=model,
         language=language,
         spoken_text=spoken_text,
+        transcription_error=transcription_error,
     )
     safe_title, safe_source_text, safe_transcript_text = fields.title, fields.source_text, fields.transcript_text
     safe_provider, safe_model, safe_language = fields.provider, fields.model, fields.language
@@ -11115,6 +11127,7 @@ async def save_recording_with_audio(
     screen_session_id: str = Form(""),
     recorded_at_ms: str = Form(""),
     spoken_text: Optional[str] = Form(None),
+    transcription_error: str = Form(""),
 ):
     orig_name = _normalize_filename(file.filename or "recording.wav")
     return await _save_recording_audio_source(
@@ -11134,6 +11147,7 @@ async def save_recording_with_audio(
         screen_session_id=_form_text(screen_session_id, ""),
         recorded_at_ms=_form_float(recorded_at_ms),
         spoken_text=_form_default_value(spoken_text, None),
+        transcription_error=_form_text(transcription_error, ""),
     )
 
 
@@ -11191,6 +11205,7 @@ async def save_recording_from_path(
         live_session_id="",
         recorded_at_ms=_form_float((payload or {}).get("recorded_at_ms")),
         spoken_text=(payload or {}).get("spoken_text"),
+        transcription_error=str((payload or {}).get("transcription_error") or ""),
     )
     if consume_source_path and _is_backend_owned_upload_path(source_path):
         _best_effort_unlink(source_path, context="recording consumed upload source cleanup")
