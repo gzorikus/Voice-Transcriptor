@@ -344,21 +344,23 @@
               </button>
             </div>
             <div class="top-item top-item-record">
-            <!--
-              One fact no inference on this desk can supply: which of the two
-              voices is the owner's. It lives beside Record, not inside the
-              live preview: with the preview switched off - which is how the
-              desk is usually used - a button in there is a button nobody sees.
-            -->
-            <button type="button" class="btn btn-sm" id="voiceClaimBtn" hidden>
-              That is me — keep my voice
-            </button>
               <span class="lbl">Rec</span>
-              <button class="btn record-toggle-btn" id="recordToggleBtn" type="button"
-                aria-pressed="false" title="Start recording">
-                <span class="record-toggle-dot" aria-hidden="true"></span>
-                <span class="record-toggle-label" id="recordToggleLabel">Record</span>
-              </button>
+              <div class="record-controls">
+                <button class="btn record-toggle-btn" id="recordToggleBtn" type="button"
+                  aria-pressed="false" title="Start recording">
+                  <span class="record-toggle-dot" aria-hidden="true"></span>
+                  <span class="record-toggle-label" id="recordToggleLabel">Record</span>
+                </button>
+                <!--
+                  One fact no inference on this desk can supply: which of the two
+                  voices is the owner's. It lives beside Record, not inside the
+                  live preview: with the preview switched off - which is how the
+                  desk is usually used - a button in there is a button nobody sees.
+                -->
+                <button type="button" class="btn btn-sm" id="voiceClaimBtn" hidden>
+                  That is me — keep my voice
+                </button>
+              </div>
             </div>
           </div>
         </div>

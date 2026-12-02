@@ -473,5 +473,22 @@ class TheUnidentifiableTakeTests(unittest.TestCase):
         self.assertEqual(out, data)
 
 
+class ClaimAudioTests(unittest.TestCase):
+    def test_the_press_takes_the_speech_not_the_silent_tail(self):
+        mask = VoiceMask(constant_scorer(0.90))
+        mask.feed(pcm(ROOM_LEVEL, 6000))
+        mask.feed(pcm(OWNER_LEVEL, 10_000))
+        mask.feed(pcm(ROOM_LEVEL, 8000))
+        audio = mask.claim_audio(10.0)
+        self.assertEqual(len(audio), 10 * LIVE_PCM_BYTES_PER_SEC)
+        self.assertGreaterEqual(peak_of(audio), OWNER_LEVEL)
+
+    def test_a_take_shorter_than_the_press_returns_what_it_heard(self):
+        mask = VoiceMask(constant_scorer(0.90))
+        speech = pcm(OWNER_LEVEL, 4000)
+        mask.feed(speech)
+        self.assertEqual(mask.claim_audio(10.0), speech)
+
+
 if __name__ == "__main__":
     unittest.main()

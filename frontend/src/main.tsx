@@ -3854,6 +3854,8 @@ function setStatusScoped(scopeToken: string, st: string, kind?: StatusKind): voi
 /** When this take started, so the press counts its own seconds. */
 let claimTakeStartedAt = 0;
 let claimTicker = 0;
+let claimInFlight = false;
+let claimSettled = false;
 
 function paintClaimButton(): void {
   const button = document.getElementById("voiceClaimBtn") as HTMLButtonElement | null;
@@ -3865,21 +3867,28 @@ function paintClaimButton(): void {
     button.textContent = "That is me — keep my voice";
     return;
   }
+  if (claimSettled) {
+    button.textContent = "Voice kept for this take ✓";
+    button.disabled = true;
+    return;
+  }
   // Counted here, not taken from the gate: a quiet room produces no state
   // reports at all, so a press that waited for one sat on its default label
   // while the owner spoke into nothing.
   button.textContent =
     heard >= 2
-      ? `That is me — keep my voice (${heard.toFixed(0)} s)`
+      ? `That is me — ${heard.toFixed(0)} s in this take`
       : `That is me — speak (${heard.toFixed(1)} s of 2)`;
   button.disabled = heard < 2;
 }
 
 function syncClaimButton(): void {
   if (isRecording && voiceProfilesStatus.enabledSlot !== null) {
-    if (claimTakeStartedAt === 0) claimTakeStartedAt = Date.now();
-    if (claimTicker === 0) {
-      claimTicker = window.setInterval(paintClaimButton, 250);
+    if (!claimInFlight && !claimSettled) {
+      if (claimTakeStartedAt === 0) claimTakeStartedAt = Date.now();
+      if (claimTicker === 0) {
+        claimTicker = window.setInterval(paintClaimButton, 250);
+      }
     }
   } else if (claimTicker !== 0) {
     window.clearInterval(claimTicker);
@@ -3892,6 +3901,10 @@ function syncClaimButton(): void {
 function setRecordButton(recording: boolean): void {
   const was = isRecording;
   isRecording = !!recording;
+  if (was !== isRecording) {
+    claimTakeStartedAt = isRecording ? Date.now() : 0;
+    claimSettled = false;
+  }
   const btn = document.getElementById("recordToggleBtn");
   const label = document.getElementById("recordToggleLabel");
   if (btn) {
@@ -3901,6 +3914,7 @@ function setRecordButton(recording: boolean): void {
   }
   if (label) label.textContent = isRecording ? "Stop" : "Record";
   if (was !== isRecording) {
+    syncClaimButton();
     syncLiveOutputFromState();
   }
 }
@@ -9132,11 +9146,12 @@ function defaultTrackName(): string {
  */
 function askTrackName(suggested: string): Promise<string | null> {
   const modal = document.createElement("div");
-  modal.className = "pick-modal";
+  modal.className = "modal-backdrop";
+  modal.setAttribute("role", "dialog");
+  modal.setAttribute("aria-modal", "true");
   const card = document.createElement("div");
-  card.className = "pick-card";
-  const title = document.createElement("p");
-  title.className = "pick-title";
+  card.className = "modal-card";
+  const title = document.createElement("h3");
   title.textContent = "Name this track";
   const field = document.createElement("input");
   field.type = "text";
@@ -9144,8 +9159,13 @@ function askTrackName(suggested: string): Promise<string | null> {
   field.maxLength = 40;
   field.value = suggested;
   field.setAttribute("aria-label", "Track name");
+  const fieldWrap = document.createElement("label");
+  fieldWrap.className = "modal-field";
+  const fieldLabel = document.createElement("span");
+  fieldLabel.textContent = "Track name";
+  fieldWrap.append(fieldLabel, field);
   const actions = document.createElement("div");
-  actions.className = "pick-actions";
+  actions.className = "modal-actions";
   const cancel = document.createElement("button");
   cancel.type = "button";
   cancel.className = "btn btn-ghost";
@@ -9155,7 +9175,7 @@ function askTrackName(suggested: string): Promise<string | null> {
   save.className = "btn btn-primary";
   save.textContent = "Save track";
   actions.append(cancel, save);
-  card.append(title, field, actions);
+  card.append(title, fieldWrap, actions);
   modal.append(card);
   document.body.append(modal);
   field.focus();
@@ -9177,12 +9197,19 @@ function askTrackName(suggested: string): Promise<string | null> {
 }
 
 async function claimVoice(): Promise<void> {
+  if (claimInFlight) return;
+  claimInFlight = true;
+  if (claimTicker !== 0) {
+    window.clearInterval(claimTicker);
+    claimTicker = 0;
+  }
   const button = $("voiceClaimBtn") as HTMLButtonElement;
   const label = button.textContent;
   button.disabled = true;
   try {
     const answer = await apiPost<{ seconds?: number }>("/api/voice/claim", { seconds: 10 });
     const heard = Number(answer.seconds || 0);
+    claimSettled = true;
     button.textContent = `Keeping this voice (${heard.toFixed(0)} s) ✓`;
     // The press has to answer in the place it was made: "nothing happens" was
     // the report, and it was true — success and failure both looked like a
@@ -9198,13 +9225,21 @@ async function claimVoice(): Promise<void> {
       setStatus("Claimed for this recording only — it was not saved as a track.", "info");
     }
   } catch (e) {
+    claimSettled = false;
     button.textContent = "Not enough heard — speak, then press";
     setStatus(sanitizeUiErrorMessage(e, "Could not claim this voice."), "error");
   } finally {
-    window.setTimeout(() => {
-      button.textContent = label;
-      button.disabled = false;
-    }, 1800);
+    claimInFlight = false;
+    if (claimSettled) {
+      button.textContent = "Voice kept for this take ✓";
+      button.disabled = true;
+    } else {
+      window.setTimeout(() => {
+        button.textContent = label;
+        button.disabled = false;
+        syncClaimButton();
+      }, 1800);
+    }
   }
 }
 
@@ -17881,14 +17916,6 @@ setupUploadView();
 void recordingsBootstrapRun.then(() => {
   void refreshVoiceProfiles();
 });
-wireVoiceTune();
-$("voiceClaimBtn").addEventListener("click", () => {
-  void claimVoice();
-});
-
-// Solo: the knob, the tuner and the claim all read the store, so it is
-// read at boot as well as on every visit to Settings.
-void refreshVoiceProfiles();
 wireVoiceTune();
 $("voiceClaimBtn").addEventListener("click", () => {
   void claimVoice();

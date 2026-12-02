@@ -137,8 +137,10 @@ UNVERIFIED_AFTER_WINDOWS = 15
 DEFAULT_OPEN_AT_Z = 0.7
 DEFAULT_CLOSE_AT_Z = -0.3
 #: How much recent input audio the gate keeps, so a press can name the voice
-#: without waiting for a verdict: twelve seconds is one claim plus the wait.
-_RECENT_AUDIO_BYTES = 12 * 16000 * 2
+#: without waiting for a verdict: two minutes, so a press made after the owner
+#: stopped speaking still finds the seconds he did speak. The claim picks the
+#: clearest ten of them; the tail alone can be the room.
+_RECENT_AUDIO_BYTES = 120 * LIVE_SAMPLE_RATE_HZ * 2
 
 DEFAULT_OPEN_AT = 0.36
 DEFAULT_CLOSE_AT = 0.30
@@ -255,6 +257,7 @@ class VoiceMask:
         # hop as carrying voice, which is what the tests that need no
         # voicing model rely on.
         self._voiced = voiced
+        self._rate_hz = int(rate_hz)
         self._hop_bytes = _ms_to_bytes(hop_ms, rate_hz)
         self._hop_ms = max(1, hop_ms)
         self._window_bytes = _ms_to_bytes(window_ms, rate_hz)
@@ -385,6 +388,45 @@ class VoiceMask:
         if keep <= 0 or not self._recent_pcm:
             return b""
         return bytes(self._recent_pcm[-keep:])
+
+    def claim_audio(self, seconds: float) -> bytes:
+        """The clearest ``seconds`` of this take, not its tail.
+
+        A press can come after the owner has stopped speaking: the last ten
+        seconds are then the room, and a track learned from them is a track of
+        nothing. The buffer holds the take's own audio, so choose the window
+        with the most energy - speech is what the gate is for - and fall back
+        to the tail when the take is shorter than the window.
+        """
+        keep = int(max(0.0, seconds) * self._rate_hz) * 2
+        data = bytes(self._recent_pcm)
+        if keep <= 0 or not data:
+            return b""
+        if len(data) <= keep:
+            return data
+        samples = np.frombuffer(data, dtype="<i2").astype(np.float64)
+        frame = max(1, self._rate_hz // 2)
+        count = samples.size // frame
+        if count <= 1:
+            return data[-keep:]
+        energy = np.array(
+            [
+                float(
+                    np.dot(
+                        samples[index * frame : (index + 1) * frame],
+                        samples[index * frame : (index + 1) * frame],
+                    )
+                )
+                for index in range(count)
+            ],
+            dtype=np.float64,
+        )
+        window = max(1, (keep // 2) // frame)
+        if count <= window:
+            return data[-keep:]
+        totals = np.convolve(energy, np.ones(window, dtype=np.float64), mode="valid")
+        start = int(np.argmax(totals)) * frame * 2
+        return data[start : start + keep]
 
     def feed(self, data: bytes) -> List[bytes]:
         """Take PCM16LE, return whole hops that may now leave."""

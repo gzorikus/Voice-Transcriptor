@@ -9516,7 +9516,11 @@ def claim_voice_for_recording(
     # The audio the gate itself was handed, from memory: no spool file, no lag,
     # no race with a writer. Embedding it here is the same pipeline the gate
     # will judge with, so the reference cannot come from another channel.
-    audio = mask.recent_audio(10.0) if hasattr(mask, "recent_audio") else b""
+    audio = (
+        mask.claim_audio(10.0)
+        if hasattr(mask, "claim_audio")
+        else (mask.recent_audio(10.0) if hasattr(mask, "recent_audio") else b"")
+    )
     heard = len(audio) / (LIVE_SAMPLE_RATE_HZ * 2)
     if len(audio) < CLAIM_MIN_SECONDS * LIVE_SAMPLE_RATE_HZ * 2:
         raise HTTPException(

@@ -727,6 +727,12 @@ body.platform-darwin .sidebar {
   margin-left: auto;
 }
 
+.record-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
 /* Solo travels with Rec: `margin-left: auto` on Rec is what puts the pair at
    the end of the row, so Solo takes a natural width and sits immediately
    before it. */
