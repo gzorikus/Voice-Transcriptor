@@ -561,9 +561,13 @@ class DiarizedScorer:
             if not self._boot_is_owner():
                 # The opening voice is not the enrolled owner: this take
                 # is somebody else's, and following it would transcribe
-                # the room. One press of "That is me" overrides this.
-                self._last_margin = best
-                return float(np.clip(best, 0.0, 1.0))
+                # the room. A hard zero, not ``best``: the raw track score
+                # can cross ``open_at`` for a single window (measured
+                # 2026-12-03: a rejected 309 s take still opened seven
+                # times at 0.52 and delivered the room's words). One press
+                # of "That is me" overrides this for the rest of the take.
+                self._last_margin = 0.0
+                return 0.0
             # `owner_similarity` is the running session centroid once the
             # split exists, and the opening voice before that. Anchoring the
             # split to the opening voice (above) is what keeps a long take

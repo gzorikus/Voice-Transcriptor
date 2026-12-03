@@ -272,11 +272,16 @@ class TheCohortTests(unittest.TestCase):
         rng = np.random.default_rng(22)
         near_other = other + rng.normal(scale=0.02, size=(40, 32))
         cohort = np.stack([v / np.linalg.norm(v) for v in near_other])
-        scorer = DiarizedScorer(FakeEmbedder([other] * 5), owner, cohort=cohort, closes={1: 0.5})
+        # A later window that the raw track likes cannot reopen a take
+        # whose opening was refused: measured on a real 309 s take, seven
+        # such windows at 0.52 let the room through.
+        windows = [other, other, other, other * 0.0 + owner, owner, owner]
+        scorer = DiarizedScorer(FakeEmbedder(windows), owner, cohort=cohort, closes={1: 0.5})
         for _ in range(3):
             scorer(None)
         self.assertFalse(scorer._boot_is_owner())
         self.assertLess(float(scorer(None)), DEFAULT_CLOSE_MARGIN)
+        self.assertEqual(float(scorer(None)), 0.0)
 
 
     def test_the_cohort_is_cleaned_of_the_owner(self):

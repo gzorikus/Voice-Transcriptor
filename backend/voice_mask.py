@@ -607,6 +607,12 @@ class VoiceMask:
         if self._held_bytes < self._window_bytes:
             return
         raw = self._scorer(self._window())
+        if raw is None and not getattr(self._scorer, "ready_for_verdict", True):
+            # The scorer is still building the take's opening reference.
+            # "No verdict yet" is not "silence": releasing on it let the
+            # first seconds of a refused take through (measured 2026-12-03:
+            # 4.5 s of the room before the opening was judged).
+            return
         if self._turn_windows > 1 and raw is not None:
             self._recent.append(raw)
             recent = list(self._recent)
