@@ -25,16 +25,17 @@ windows to see two voices it says so, and the caller keeps its old rule.
 from __future__ import annotations
 
 from collections import deque
-from typing import Any, Deque, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Deque, List, Optional, Sequence, Tuple
 
 import numpy as np
 
 from backend.voice_cohort import without_owner
 
-#: How many recent windows the clustering looks at — about a minute at a 1 s
-#: hop. Long enough for both voices to appear, short enough that a voice which
-#: left the room stops shaping the decision.
-DEFAULT_WINDOW_LIMIT = 60
+#: How many recent windows the clustering looks at — six seconds at the gate's
+#: half-window hop. A minute kept the owner in the buffer for half a minute
+#: after he stopped, so a stranger's whole turn was judged against a room that
+#: no longer contained him; six seconds lets the buffer turn within one turn.
+DEFAULT_WINDOW_LIMIT = 12
 
 #: Below this many windows a two-way split is a coin toss, not a measurement.
 MIN_WINDOWS = 6
@@ -82,6 +83,17 @@ DEFAULT_CLOSE_MARGIN = 0.42
 #: 0.394 and the stranger's phrase at 0.345, with the track's close at 0.411;
 #: half the gap is the margin.
 CONFLICT_MARGIN = 0.03
+
+#: How far above the average stranger the OPENING voice must sit before this
+#: take follows it as the owner. A per-window z cannot separate the two voices
+#: on this desk (equal-error rate 18-23% over every model shipped here), but
+#: the mean of the first three windows can: measured 2026-12-03 on the labelled
+#: refs, every owner opening sat at z 0.65-1.37 and every other voice at
+#: -0.11 to -0.70 against the same track and cohort. Half a spread above the
+#: average stranger is inside that gap and deliberately closer to the reject
+#: side: silencing the owner is recoverable with one press, transcribing the
+#: room is the defect this gate exists to prevent.
+BOOT_MIN_Z = 0.5
 
 
 def _pairs(profile: Any) -> Optional[list]:
@@ -201,12 +213,13 @@ class SessionDiarizer:
         written with a lag and was empty at the moment the owner pressed.
         Returns False when too little has been heard to mean anything.
         """
-        windows = list(self._diarizer.recent_windows(count))
+        windows = list(self.recent_windows(count))
         if not windows:
             return False
         centre = np.stack(windows).mean(axis=0)
-        self._diarizer.set_owner(centre)
+        self.set_owner(centre)
         return True
+
     def set_owner(self, vector: Sequence[float] | np.ndarray) -> None:
         """Fix this recording's owner to a voice the person claimed by hand."""
         self._claimed = _unit(np.asarray(vector, dtype=np.float64).reshape(-1))
@@ -221,6 +234,39 @@ class SessionDiarizer:
         """True when the windows hold a single speaker, not two."""
         return self._one_voice
 
+    @property
+    def bootstrapped(self) -> bool:
+        """Whether the opening seconds have given a session reference at all.
+
+        Three windows, not one: a single 2 s window is one utterance of a
+        variable voice, and judging the take from it refused the owner on
+        his own recording (measured 2026-12-03). The gate holds the audio
+        until the third one arrives.
+        """
+        return len(self._bootstrap) >= BOOTSTRAP_WINDOWS and self._boot_centroid is not None
+
+    @property
+    def boot_centroid(self) -> Optional[np.ndarray]:
+        """The voice that opened the recording, as a unit direction."""
+        return self._boot_centroid
+
+    def boot_similarity(self, vector: np.ndarray) -> Optional[float]:
+        """How close this window is to the voice that opened the recording.
+
+        The person who presses Record and starts talking is the one this
+        desk is for. A persistent track learned in another session cannot
+        make that call here: measured 2026-12-03 on the labelled refs, the
+        stored profile scored its own owner at 0.20-0.22 and an unrelated
+        voice at 0.12-0.16, an equal-error rate of 18-23% over every model
+        this machine has. The take's own first seconds are the same
+        microphone, the same room and the same channel, which is the one
+        comparison that does not move. A manual claim still outranks it.
+        """
+        if self._boot_centroid is None:
+            return None
+        unit = _unit(np.asarray(vector, dtype=np.float64).reshape(-1))
+        return float(np.dot(unit, self._boot_centroid))
+
     def observe(self, vector: np.ndarray) -> None:
         """Take one window's direction into the rolling picture."""
         unit_vector = _unit(np.asarray(vector, dtype=np.float64).reshape(-1))
@@ -233,13 +279,21 @@ class SessionDiarizer:
             return
         matrix = np.stack(self._windows)
         centroids, _ = _kmeans2(matrix)
-        # Every version of the owner's voice counts: a track learned in a
-        # quiet room and one learned at the desk are the same person, and a
-        # cluster that matches either of them is his.
-        closeness = [
-            max(float(np.dot(centroid, profile)) for profile in self._profiles)
-            for centroid in centroids
-        ]
+        # The take's own opening voice is the anchor once it exists. The
+        # enrolled track is a weak cross-session ruler on this desk (18-23%
+        # equal error); the opening seconds are the same microphone and the
+        # same room, and the reference drifts with the recording rather than
+        # with a profile learned on another day.
+        if self._boot_centroid is not None:
+            closeness = [float(np.dot(centroid, self._boot_centroid)) for centroid in centroids]
+        else:
+            # Every version of the owner's voice counts: a track learned in a
+            # quiet room and one learned at the desk are the same person, and
+            # a cluster that matches either of them is his.
+            closeness = [
+                max(float(np.dot(centroid, profile)) for profile in self._profiles)
+                for centroid in centroids
+            ]
         owner = int(np.argmax(closeness))
         # A tie is not a decision. When both voices sit equally far from the
         # enrolled profile — which is what a profile from another room gives —
@@ -284,6 +338,22 @@ class SessionDiarizer:
             # A claimed voice outranks everything inferred: it is the one fact
             # no guess on this desk has produced reliably.
             return float(np.dot(unit, self._claimed))
+        if self._one_voice and self._boot_centroid is not None:
+            # A room with one voice must not be split into "owner" and
+            # "noise": both centroids are that same voice, and scoring a
+            # window against only one of them refused the owner's own
+            # later sentences (measured 2026-12-03: 43% kept on a clean
+            # single-speaker take). But the one voice in the recent
+            # buffer is not necessarily the opening voice — after the
+            # owner stops and somebody else speaks alone, the buffer holds
+            # the other person. So the recent centre is checked against
+            # the opening voice first: if it is the same person, score
+            # against that centre (which keeps his quiet sentences); if it
+            # is not, score against the opening voice (which refuses him).
+            centre = _unit(np.stack(self._windows).mean(axis=0))
+            if float(np.dot(centre, self._boot_centroid)) >= 0.42:
+                return float(np.dot(unit, centre))
+            return float(np.dot(unit, self._boot_centroid))
         if self._owner_centroid is not None:
             return float(np.dot(unit, self._owner_centroid))
         if self._boot_centroid is not None:
@@ -328,8 +398,15 @@ class DiarizedScorer:
         closes: Optional[dict[int, float]] = None,
         prototypes: Optional[dict[int, Sequence[Sequence[float]]]] = None,
         cohort: Optional[np.ndarray] = None,
+        voiced: Optional[Callable[[bytes], bool]] = None,
     ) -> None:
         self._embedder = embedder
+        # Only the OPENING reference needs a voice test: a press before the
+        # owner speaks must not make the room his template. Once the take
+        # has its opening voice, every window is scored — a level test that
+        # called the far speaker "silence" let his whole turn through
+        # (measured 2026-12-03: 184 of 184 hops kept while unvoiced).
+        self._voiced = voiced
         self._profiles = _as_profiles(profile)
         self._track_slots = _slots_for(profile, len(self._profiles))
         self._diarizer = SessionDiarizer([*self._profiles], window_limit=window_limit)
@@ -356,6 +433,9 @@ class DiarizedScorer:
                 owner_vectors.extend(items)
             self._cohort = without_owner(self._cohort, owner_vectors)
         self._last_margin: Optional[float] = None
+        #: Whether the take's opening voice was judged the enrolled owner.
+        #: Computed once from the fixed boot centroid, never per window.
+        self._boot_owner: Optional[bool] = None
         #: Score against every learned track, by slot, for the last window:
         #: the card draws these as the tracks matching right now.
         self.last_tracks: dict[int, float] = {}
@@ -399,9 +479,58 @@ class DiarizedScorer:
     def last_margin(self) -> Optional[float]:
         return self._last_margin
 
+    @property
+    def ready_for_verdict(self) -> bool:
+        """Whether the take has an opening reference to judge a window by."""
+        return self._diarizer.bootstrapped
+
+    def _boot_is_owner(self) -> bool:
+        """Whether the take's opening voice is plausibly the enrolled owner.
+
+        The verdict is made once, on the mean of the first three windows,
+        and it is a z against the same cohort every other score uses. With
+        no cohort there is no ruler to ask, so the opening voice is taken
+        as the owner — the manual claim is still the only way to overrule
+        that, and it is what the pane offers.
+        """
+        if self._boot_owner is None:
+            boot = self._diarizer.boot_centroid
+            if boot is None:
+                self._boot_owner = False
+            elif self._cohort is None:
+                self._boot_owner = True
+            else:
+                slot, _best = self._best_profile(boot)
+                index = self._track_slots.index(slot) if slot in self._track_slots else 0
+                track = self._profiles[index]
+                # The cohort is read against the TRACK, not against the
+                # trial. That is the AS-Norm this ruler was built for:
+                # how much closer this opening voice is to the enrolled
+                # owner than the average stranger is. Read the other way
+                # (cohort against the trial) the same ruler put the owner
+                # at -0.22 and a stranger at +0.24, and the take closed on
+                # its own owner.
+                against = self._cohort @ track
+                spread = float(against.std())
+                if spread <= 1e-9:
+                    self._boot_owner = True
+                else:
+                    z = (float(boot @ track) - float(against.mean())) / spread
+                    self._boot_owner = z >= BOOT_MIN_Z
+        return bool(self._boot_owner)
+
     def __call__(self, window: bytes) -> Optional[float]:
         vector = self._embedder.embed(window)
         if vector is None:
+            return None
+        if (
+            not self._diarizer.bootstrapped
+            and self._diarizer.claimed is None
+            and self._voiced is not None
+            and not self._voiced(window)
+        ):
+            # Before the opening reference exists, a window of room is not
+            # a voice and must not become the template.
             return None
         self._diarizer.observe(vector)
         # Nobody in this room is a version of the owner: the gate has nothing to
@@ -412,6 +541,33 @@ class DiarizedScorer:
         # one measure that does not move with who else is talking.
         best_slot, best = self._best_profile(vector)
         if self._diarizer.claimed:
+            # A claim is a fixed reference and needs no opening seconds: the
+            # press can come on the first window (the tuner uses the same
+            # path with the slot's profile as the claim).
+            similarity = self._diarizer.owner_similarity(vector)
+            if similarity is not None:
+                self._last_margin = similarity
+                return float(np.clip(similarity, 0.0, 1.0))
+        # Three windows make the take's opening reference; before that a
+        # verdict would be one utterance's opinion of a whole recording.
+        # No judgement is not a refusal: those hops leave untouched.
+        if not self._diarizer.bootstrapped:
+            return None
+        if self._diarizer.bootstrapped:
+            # The recording's own first voice, before any cross-session
+            # ruler gets a vote: on this desk the stored profile cannot
+            # tell the owner from the other speaker, and the room's
+            # clustering can flip roles mid-take. A claim above still wins.
+            if not self._boot_is_owner():
+                # The opening voice is not the enrolled owner: this take
+                # is somebody else's, and following it would transcribe
+                # the room. One press of "That is me" overrides this.
+                self._last_margin = best
+                return float(np.clip(best, 0.0, 1.0))
+            # `owner_similarity` is the running session centroid once the
+            # split exists, and the opening voice before that. Anchoring the
+            # split to the opening voice (above) is what keeps a long take
+            # from drifting off its owner.
             similarity = self._diarizer.owner_similarity(vector)
             if similarity is not None:
                 self._last_margin = similarity

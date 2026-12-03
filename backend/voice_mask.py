@@ -530,10 +530,16 @@ class VoiceMask:
         before the hop leaves it: read after, the last hop of a recording
         would see an empty queue, call itself silence, and walk through a
         gate that had just refused its neighbours.
+
+        ``voiced`` does NOT decide this on its own. The frame test is a
+        level test relative to the room, and a person across the room is
+        exactly what it calls "not voiced": measured 2026-12-03 on a
+        labelled take, every one of the other speaker's 184 hops was
+        classified unvoiced and forwarded untouched while the window
+        scorer was refusing him at 0.2-0.3. Silence already reads as
+        silence to the provider; zeroing it costs nothing, and letting a
+        refused window's quiet hops through costs the feature.
         """
-        if not voiced:
-            # Silence carries no verdict to give (§4.6).
-            return True
         if not self._judged:
             # The opening window is spent learning who is speaking: nothing
             # leaves before the first verdict exists, so a stranger who talks

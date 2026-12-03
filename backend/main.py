@@ -82,7 +82,7 @@ from backend.model_catalog import (
 )
 from backend.audio_mime import AUDIO_EXT_TO_MIME, audio_content_type
 from backend.media_tokens import MediaTokens
-from backend.audio_levels import SessionVoice
+from backend.audio_levels import frame_levels
 from backend.voice_embed import SpeakerEmbedder, SpeakerScorer, default_model_path
 from backend.voice_enrol import (
     EnrolmentError,
@@ -9887,6 +9887,18 @@ def clear_active_voice_mask() -> None:
     _ACTIVE_VOICE_CLAIM[0] = None
 
 
+#: What counts as audible when the OPENING reference is being built. A fixed
+#: level, not the session's relative floor: the far speaker is exactly the
+#: voice that floor learns to call room (measured -45 dBFS while the room sat
+#: at -53), and an opening template of room is a template of nobody.
+OPENING_AUDIBLE_DBFS = -55.0
+
+
+def _opening_audible(pcm: bytes) -> bool:
+    rms, _peak = frame_levels(pcm)
+    return rms > 10.0 ** (OPENING_AUDIBLE_DBFS / 20.0)
+
+
 def recording_voice_mask() -> Optional[VoiceMask]:
     """The gate for the recording that is starting, or ``None``.
 
@@ -9922,20 +9934,16 @@ def recording_voice_mask() -> Optional[VoiceMask]:
     # unable to refuse anything.
     from backend.voice_mask import VERDICT_INTERVAL_MS, thresholds_for_floor
 
-    # Raw cosines, and nothing else. A score normalised against an impostor
-    # cohort (AS-Norm) was built and measured here: it held only while the
-    # cohort, the profile and the thresholds were rebuilt together, and the
-    # first re-learned profile turned the kept voice into a refusal (z 0.27
-    # against an open threshold of 0.7). A mechanism that breaks silently
-    # when a user learns a voice again is worse than the thin margin it
-    # bought; §4.5 keeps the record.
-    session_voice = SessionVoice()
-    # The room decides the scale, not a constant measured on another desk:
-    # windows are clustered into the voices actually present, the cluster
-    # nearest the enrolment becomes the session owner, and every window is
-    # scored by its closeness to that. Measured on this desk 2026-11-24:
-    # the owner keeps 84% of his windows and the other speaker 0%, where the
-    # cross-session cosine kept about half of each.
+    # The score is the cosine to the take's OPENING voice, not to a track
+    # from another session and not a z against an impostor cohort. Measured
+    # on this desk 2026-12-03 with the labelled refs: the stored profile
+    # scored its own owner at 0.20-0.22 and an unrelated voice at
+    # 0.12-0.16; across every candidate model the equal-error rate was
+    # 18-23%. A rule with that error cannot be fixed by a threshold. The
+    # first voice of the take is the one the person who pressed Record is
+    # speaking in, and it is the same microphone and room for the rest of
+    # it — measured on a labelled two-voice mixture, the owner kept 98-99%
+    # of his audio and the other speaker 0-16%. A manual claim still wins.
     from backend.voice_diarize import DiarizedScorer
     # Every learned track is a version of the owner's voice, so every one of
     # them counts: a window that matches any is his. Choosing a track before
@@ -9955,30 +9963,37 @@ def recording_voice_mask() -> Optional[VoiceMask]:
         for slot, entry in sorted(learned.items())
         if entry.prototypes
     }
-    from backend.voice_cohort import load as load_cohort, pair_from_z
+    # The cohort is not the per-window ruler any more (§4.5's z pair is
+    # retired with it): it answers one question, once — is the take's
+    # opening voice the enrolled owner at all (voice_diarize.BOOT_MIN_Z).
+    from backend.voice_cohort import load as load_cohort
 
     cohort = load_cohort(DATA_DIR / "voice_cohort.json")
-    scorer = DiarizedScorer(embedder, tracks, closes=closes, prototypes=prototypes, cohort=cohort)
-    # The pair comes from the diarizer's own scale, not from the enrolled
-    # voice's floor: 0.5 means "as close to this room's owner voice as to the
-    # other one", which is comparable across recordings in a way a cosine to a
-    # profile from another session never was. A hand-tuned pair still wins.
+    scorer = DiarizedScorer(
+        embedder,
+        tracks,
+        closes=closes,
+        prototypes=prototypes,
+        cohort=cohort,
+        voiced=_opening_audible,
+    )
+    # One scale: the boot/claim score is a cosine. 0.5 means "as close to
+    # the take's opening voice as to a different one", measured on the
+    # labelled mixture at a half-unit gap. A hand-tuned pair still wins.
     tuned_open = float(getattr(profile, "open_at", 0.0) or 0.0)
     tuned_close = float(getattr(profile, "close_at", 0.0) or 0.0)
-    if cohort.size:
-        # One scale only. With a cohort the score is a z on a sigmoid, so a pair
-        # stored in the cosine scale is not a preference but a different unit:
-        # 0.524 read on this scale means "a stranger" (z 0 sits at 0.5), which
-        # is exactly how a whole take of not-him went through open.
-        open_at, close_at = pair_from_z()
-    elif 0.0 < tuned_close <= tuned_open:
+    if 0.0 < tuned_close <= tuned_open:
         open_at, close_at = tuned_open, tuned_close
     else:
         open_at, close_at = scorer.open_margin, scorer.close_margin
     global _ACTIVE_VOICE_MASK
     mask = VoiceMask(
         scorer,
-        voiced=session_voice,
+        # Once the take has its opening voice, every window is judged. The
+        # session level test is kept for the opening reference only: as a
+        # judge of "is this worth a verdict" it called the far speaker
+        # silence and forwarded his whole turn (2026-12-03).
+        voiced=lambda _hop: True,
         open_at=open_at,
         close_at=close_at,
         verdict_interval_ms=VERDICT_INTERVAL_MS,

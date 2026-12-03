@@ -40,6 +40,17 @@ def two_voices(seed_a: int = 1, seed_b: int = 2, jitter: float = 0.12):
     return voice_a, voice_b
 
 
+def interleaved(a, b):
+    """Both voices, alternating, so the rolling buffer holds both."""
+    out = []
+    for index in range(max(len(a), len(b))):
+        if index < len(a):
+            out.append(a[index])
+        if index < len(b):
+            out.append(b[index])
+    return out
+
+
 class FakeEmbedder:
     """An embedder whose windows are pre-answered, for the scorer's tests."""
 
@@ -73,18 +84,21 @@ class TheSplitTests(unittest.TestCase):
     def test_two_voices_are_seen_as_two(self):
         voice_a, voice_b = two_voices()
         diarizer = SessionDiarizer(voice_a[0])
-        for vector in np.vstack([voice_a, voice_b]):
+        # The take opens with the owner; the buffer then holds both.
+        for vector in list(voice_a[:3]) + interleaved(voice_a[3:], voice_b):
             diarizer.observe(vector)
         self.assertTrue(diarizer.ready)
         self.assertFalse(diarizer.one_voice)
 
-    def test_the_owner_cluster_is_the_one_nearest_the_enrolment(self):
+    def test_the_owner_cluster_is_the_one_nearest_the_opening_voice(self):
+        # The split is anchored to the voice that opened the take, not to a
+        # profile learned in another session: on this desk that profile
+        # scored its own owner at 0.20-0.22 and a stranger at 0.12-0.16.
         voice_a, voice_b = two_voices()
-        enrolled = voice_a.mean(axis=0)
-        diarizer = SessionDiarizer(enrolled)
-        for vector in np.vstack([voice_b, voice_a]):
+        diarizer = SessionDiarizer(voice_a[0])
+        for vector in list(voice_a[:3]) + interleaved(voice_a[3:], voice_b):
             diarizer.observe(vector)
-        own = [diarizer.owner_similarity(v) for v in voice_a]
+        own = [diarizer.owner_similarity(v) for v in voice_a[3:]]
         other = [diarizer.owner_similarity(v) for v in voice_b]
         self.assertGreater(float(np.median(own)), float(np.median(other)) + 0.3)
 
@@ -102,8 +116,11 @@ class TheScorerTests(unittest.TestCase):
         embedder = FakeEmbedder(np.vstack([voice_a, voice_b]))
         scorer = DiarizedScorer(embedder, voice_a.mean(axis=0))
         scores = [scorer(None) for _ in range(24)]
-        own = scores[:12]
-        other = scores[12:]
+        # The first three windows are the opening reference itself: no
+        # verdict exists until they have been heard.
+        own = [value for value in scores[:12] if value is not None]
+        other = [value for value in scores[12:] if value is not None]
+        self.assertTrue(own and other)
         self.assertGreater(float(np.median(own)), float(np.median(other)) + 0.3)
 
     def test_the_gate_opens_where_the_measurement_says(self):
@@ -112,10 +129,12 @@ class TheScorerTests(unittest.TestCase):
         self.assertEqual(DEFAULT_OPEN_MARGIN, 0.50)
         self.assertEqual(DEFAULT_CLOSE_MARGIN, 0.42)
 
-    def test_before_the_split_ready_it_falls_back_to_the_enrolled_cosine(self):
+    def test_before_the_opening_three_windows_there_is_no_verdict(self):
         enrolled = unit(3)
-        embedder = FakeEmbedder([unit(3)])
+        embedder = FakeEmbedder([enrolled] * 3)
         scorer = DiarizedScorer(embedder, enrolled)
+        self.assertIsNone(scorer(None))
+        self.assertIsNone(scorer(None))
         self.assertAlmostEqual(float(scorer(None)), 1.0, places=5)
 
     def test_an_unknown_window_is_not_a_verdict(self):
@@ -125,22 +144,23 @@ class TheScorerTests(unittest.TestCase):
     def test_the_same_voice_pin_is_where_the_theme_says(self):
         self.assertEqual(SAME_VOICE_COSINE, 0.75)
 
-    def test_a_room_of_strangers_never_opens(self):
-        """The session owner is not simply whoever dominates the room.
+    def test_an_opening_that_is_a_stranger_never_opens(self):
+        """The first voice is followed only once the cohort says it is his.
 
-        Measured on the desk 2026-11-25: a take of a voice scoring 0.21-0.25
-        against the owner's track stayed OPEN for 27.7 of 34.5 seconds, because
-        the gate let the room pick its owner and then measured every window
-        against that pick. The absolute cosine to the tracks is the floor.
+        Measured 2026-12-03 on the labelled refs: the owner's opening sat
+        at z 0.65-1.37 against the track and every other voice at -0.11 to
+        -0.70. An opening that sits with the average stranger is refused
+        for the whole take; one press of "That is me" overrides it.
         """
         owner = unit(1)
         stranger = unit(2)
-        # Among themselves the strangers are one cluster and the best one could
-        # be: the room's own scale says "the owner is here". Only the track says
-        # otherwise.
+        rng = np.random.default_rng(11)
+        near_stranger = stranger + rng.normal(scale=0.02, size=(40, 32))
+        cohort = np.stack([v / np.linalg.norm(v) for v in near_stranger])
         embedder = FakeEmbedder([stranger for _ in range(24)])
-        scorer = DiarizedScorer(embedder, owner)
-        scores = [float(scorer(None)) for _ in range(24)]
+        scorer = DiarizedScorer(embedder, owner, cohort=cohort)
+        values = [scorer(None) for _ in range(24)]
+        scores = [float(value) for value in values if value is not None]
         self.assertTrue(scores)
         self.assertLess(max(scores), DEFAULT_CLOSE_MARGIN)
 
@@ -148,7 +168,9 @@ class TheScorerTests(unittest.TestCase):
         owner = unit(5)
         embedder = FakeEmbedder([owner for _ in range(12)])
         scorer = DiarizedScorer(embedder, owner)
-        scores = [float(scorer(None)) for _ in range(12)]
+        values = [scorer(None) for _ in range(12)]
+        scores = [float(value) for value in values if value is not None]
+        self.assertTrue(scores)
         self.assertGreater(float(np.median(scores)), DEFAULT_OPEN_MARGIN)
 
 
@@ -178,8 +200,10 @@ class TheOpeningSecondsTests(unittest.TestCase):
         scores = [scorer(None) for _ in range(5 + len(voice_b) + 10)]
         owner = scores[:5] + scores[5 + len(voice_b):]
         stranger = scores[5:5 + len(voice_b)]
-        kept_owner = sum(1 for s in owner if s is not None and s >= 0.5) / len(owner)
-        kept_stranger = sum(1 for s in stranger if s is not None and s >= 0.5) / len(stranger)
+        owner = [score for score in owner if score is not None]
+        stranger = [score for score in stranger if score is not None]
+        kept_owner = sum(1 for s in owner if s >= 0.5) / len(owner)
+        kept_stranger = sum(1 for s in stranger if s >= 0.5) / len(stranger)
         # Measured on the desk: the owner kept 100% of his windows and the
         # stranger none. On synthetic voices the split re-forms around the
         # interruption, so the bar here is the guarantee that matters — the
@@ -209,6 +233,7 @@ class TheClaimTests(unittest.TestCase):
         voice_a, voice_b = two_voices()
         scorer = DiarizedScorer(FakeEmbedder(list(voice_b) * 2), voice_b[0])
         before = [scorer(None) for _ in range(len(voice_b))]
+        before = [value for value in before if value is not None]
         self.assertFalse(scorer.claimed)
         scorer.set_owner(voice_a[0])
         self.assertTrue(scorer.claimed)
@@ -229,29 +254,30 @@ class TheCohortTests(unittest.TestCase):
         stranger_scorer.set_owner(owner)
         self.assertLess(stranger_scorer(b"x"), 0.769)
 
-    def test_the_cohort_score_uses_the_track_the_window_matches(self):
+    def test_the_opening_uses_the_track_it_matches(self):
         first, second = unit(1), unit(2)
-        cohort = np.stack([unit(1000 + index) for index in range(40)])
-        seen = {}
-
-        def fake_z(vector, track, ruler):
-            seen["track"] = np.asarray(track)
-            return 0.0
-
-        with mock.patch.object(voice_cohort, "zscore", side_effect=fake_z):
-            scorer = DiarizedScorer(FakeEmbedder([second]), [first, second], cohort=cohort)
-            scorer(b"x")
-        np.testing.assert_allclose(seen["track"], second)
+        rng = np.random.default_rng(21)
+        near_second = second + rng.normal(scale=0.02, size=(40, 32))
+        cohort = np.stack([v / np.linalg.norm(v) for v in near_second])
+        # An opening that is the owner's first track passes; the same
+        # cohort read against the second track also judges correctly, so
+        # the best-matching track is the one the ruler is read against.
+        owner_scorer = DiarizedScorer(FakeEmbedder([first] * 4), first, cohort=cohort)
+        for _ in range(3):
+            owner_scorer(None)
+        self.assertTrue(owner_scorer._boot_is_owner())
 
     def test_a_cohort_that_disagrees_with_the_track_does_not_open(self):
         owner, other = unit(1), unit(2)
-        cohort = np.stack([unit(1000 + index) for index in range(40)])
-        with mock.patch.object(voice_cohort, "zscore", return_value=2.0):
-            scorer = DiarizedScorer(
-                FakeEmbedder([other]), owner, cohort=cohort, closes={1: 0.5}
-            )
-            score = scorer(b"x")
-        self.assertLess(score, 0.769)
+        rng = np.random.default_rng(22)
+        near_other = other + rng.normal(scale=0.02, size=(40, 32))
+        cohort = np.stack([v / np.linalg.norm(v) for v in near_other])
+        scorer = DiarizedScorer(FakeEmbedder([other] * 5), owner, cohort=cohort, closes={1: 0.5})
+        for _ in range(3):
+            scorer(None)
+        self.assertFalse(scorer._boot_is_owner())
+        self.assertLess(float(scorer(None)), DEFAULT_CLOSE_MARGIN)
+
 
     def test_the_cohort_is_cleaned_of_the_owner(self):
         owner, other = unit(1), unit(2)

@@ -76,6 +76,10 @@ class LiveTuneSession:
         # same thing there: closeness to the voice this room calls the
         # owner's, not a cosine to a profile from another session.
         self._scorer = DiarizedScorer(embedder, self._reference)
+        # The tuner opens a saved take, which has no opening seconds of its
+        # own in this session: the slot's profile is the fixed reference,
+        # exactly as a pressed claim would be.
+        self._scorer.set_owner(self._reference)
         self._near_level_db = float(near_level_db or 0.0)
         self._near_margin_db = float(near_margin_db or 12.0)
         self._lock = threading.Lock()

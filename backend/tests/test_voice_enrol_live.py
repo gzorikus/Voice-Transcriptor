@@ -203,13 +203,14 @@ class TheSpecAndTheCardAgreeTests(unittest.TestCase):
         self.assertIn("Two seconds is the floor", self.doc)
         self.assertIn(f"{app_main.CLAIM_MIN_SECONDS:.0f}", self.doc)
 
-    def test_the_contract_says_the_thresholds_are_derived(self):
-        self.assertIn("derived, never chosen", self.doc)
-        self.assertIn("thresholds_from_floor", self.doc)
+    def test_the_contract_says_the_thresholds_are_the_measured_pair(self):
+        self.assertIn("measured cosine pair", self.doc)
+        self.assertIn("open 0.50", self.doc)
         self.assertNotIn("hand-picked pair wins", self.doc)
 
-    def test_the_contract_says_the_room_may_not_choose_the_owner(self):
-        self.assertIn("The room may not choose the owner", self.doc)
+    def test_the_contract_says_the_opening_voice_is_the_reference(self):
+        self.assertIn("The take's own opening voice is the reference", self.doc)
+        self.assertIn("The opening must be the enrolled owner", self.doc)
 
     def test_the_old_design_is_archived_and_named_as_history(self):
         self.assertIn("six-second press", self.archive)
