@@ -20,6 +20,12 @@ receive loop runs exactly the bytes it always ran.
 embeddings computed here.
 1.6 **Nothing is inferred about a person.** A track is created by an act of the
 owner's, and by nothing else.
+1.7 **The transcript is built from the forwarded copy.** 1.2 keeps the room in
+the take, so the take is never what a repair pass decodes: the finalize-time
+recovery reads the gate's own output, and a stop that never received an
+envelope delivers the gated live reading instead of re-transcribing the saved
+audio. Zeroing the wire and then restoring the room from disk is the same
+failure at one remove.
 
 ## 2. How a track is made
 

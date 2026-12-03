@@ -1345,7 +1345,7 @@ def _delete_live_recovery(session_id: str) -> bool:
     # with the spool still present and the entry still offered, which is
     # the honest outcome; removing the spool first would end with a
     # discarded recording that still has a sidecar and looks discarded.
-    for suffix in (".json", ".pcm16"):
+    for suffix in (".json", ".pcm16", LIVE_SOLO_SPOOL_SUFFIX):
         for path in LIVE_RECOVERY_DIR.glob(f"{stem_glob}{suffix}"):
             path.unlink(missing_ok=True)
             removed = True
@@ -5377,6 +5377,7 @@ def _finalize_live_recovery(recovery: dict) -> None:
         if recovery["bytes"] < LIVE_RECOVERY_MIN_BYTES:  # ~1s at LIVE_SAMPLE_RATE_HZ mono pcm16
             recovery["pcm_path"].unlink(missing_ok=True)
             recovery["meta_path"].unlink(missing_ok=True)
+            _discard_solo_spool(_solo_spool_for_recovery(recovery))
             return
         meta = dict(recovery["meta"])
         meta.update(
@@ -5487,6 +5488,157 @@ def _recovery_spool_seconds(recovery: Optional[dict]) -> float:
     return (size - size % 2) / float(LIVE_PCM_BYTES_PER_SEC)
 
 
+#: The forwarded copy of a Solo recording, beside the archive spool. The
+#: suffix is deliberately not ``.pcm16``: that is what a crash-time
+#: promotion lists and files as a take, and this file is a filter's
+#: output, never a recording. It is deleted when the session ends, and
+#: ages out with the recovery directory if the process dies first.
+LIVE_SOLO_SPOOL_SUFFIX = ".solo.pcm"
+
+
+def _solo_spool_path(recovery: Optional[dict]) -> Optional[Path]:
+    """Where the forwarded copy of this session lives, when it can exist."""
+    if not recovery:
+        return None
+    pcm_path = recovery.get("pcm_path")
+    if pcm_path is None:
+        return None
+    return Path(pcm_path).with_suffix(LIVE_SOLO_SPOOL_SUFFIX)
+
+
+def _solo_spool_for_recovery(recovery: Optional[dict]) -> Optional[dict]:
+    """The forwarded copy as a path-only handle, for a session that is over."""
+    path = _solo_spool_path(recovery)
+    return {"path": path} if path is not None else None
+
+
+def _open_solo_spool(recovery: Optional[dict]) -> Optional[dict]:
+    """Open the spool of the bytes the gate allowed through.
+
+    The recovery pass must re-decode exactly the audio the provider was
+    given, never the room. The take on disk keeps every byte (§1.2), so
+    the gated copy needs a file of its own: the ordinary spool is what
+    crash recovery promotes to History and it must stay unfiltered.
+    """
+    path = _solo_spool_path(recovery)
+    if path is None:
+        return None
+    try:
+        handle = path.open("wb", buffering=LIVE_RECOVERY_WRITE_BUFFER_BYTES)
+    except OSError as e:
+        logger.warning(
+            "Solo could not open its forwarded spool; the recovery pass will "
+            "not re-decode this recording: %s",
+            e,
+        )
+        return None
+    return {"path": path, "file": handle, "bytes": 0, "failed": False}
+
+
+def _record_solo_chunk(spool: Optional[dict], data: bytes) -> None:
+    """Keep one chunk of the forwarded copy, over the spool's own ceiling."""
+    if spool is None or spool.get("failed") or not data:
+        return
+    handle = spool.get("file")
+    if handle is None:  # already closed: the session's audio is complete
+        return
+    chunk = bytes(data)
+    if len(chunk) % 2:
+        chunk = chunk[:-1]
+        if not chunk:
+            return
+    if spool["bytes"] >= MAX_LIVE_RECOVERY_BYTES:
+        return
+    remaining = MAX_LIVE_RECOVERY_BYTES - int(spool["bytes"])
+    if len(chunk) > remaining:
+        chunk = chunk[: remaining - (remaining % 2)]
+        if not chunk:
+            return
+    try:
+        written = handle.write(chunk)
+    except OSError as e:
+        spool["failed"] = True
+        logger.warning(
+            "Solo forwarded spool write failed; the recovery pass will not "
+            "re-decode this recording: %s",
+            e,
+        )
+        return
+    spool["bytes"] += int(written or 0)
+
+
+def _close_solo_spool(spool: Optional[dict]) -> None:
+    """Flush and close the forwarded copy before the recovery pass reads it."""
+    if spool is None:
+        return
+    handle = spool.pop("file", None)
+    if handle is None or getattr(handle, "closed", False):
+        return
+    try:
+        handle.flush()
+        try:
+            os.fsync(handle.fileno())
+        except OSError:
+            pass
+    except OSError as e:
+        spool["failed"] = True
+        logger.warning("Solo forwarded spool flush failed: %s", e)
+    finally:
+        try:
+            handle.close()
+        except OSError as e:
+            logger.warning("Solo forwarded spool close failed: %s", e)
+
+
+def _solo_spool_bytes(spool: Optional[dict]) -> bytes:
+    """The forwarded PCM, or ``b""`` when there is none to read.
+
+    ``b""`` is not an error the caller may paper over with the raw spool:
+    with Solo on, no audio is the correct answer when the gated copy is
+    missing, because the alternative is the room's voices.
+    """
+    if not spool or spool.get("failed"):
+        return b""
+    _close_solo_spool(spool)
+    path = spool.get("path")
+    if path is None:
+        return b""
+    try:
+        size = Path(path).stat().st_size
+    except OSError as e:
+        logger.warning("Solo forwarded spool not readable at finalize: %s", e)
+        return b""
+    if size > MAX_RECOVERY_READ_BYTES:
+        logger.warning(
+            "Solo forwarded spool is %d B (> %d B); skipping finalize-time "
+            "recovery for this session",
+            size,
+            MAX_RECOVERY_READ_BYTES,
+        )
+        return b""
+    try:
+        data = Path(path).read_bytes()
+    except OSError as e:
+        logger.warning("Solo forwarded spool read failed at finalize: %s", e)
+        return b""
+    if len(data) % 2:
+        data = data[:-1]
+    return data
+
+
+def _discard_solo_spool(spool: Optional[dict]) -> None:
+    """Drop the forwarded copy once the envelope has no more use for it."""
+    if not spool:
+        return
+    path = spool.get("path")
+    if path is None:
+        return
+    try:
+        Path(path).unlink(missing_ok=True)
+    except OSError as e:
+        logger.debug("Solo forwarded spool delete skipped: %s", e)
+
+
 def _finalizing_payload(budget_sec: float, expects_more: bool) -> dict:
     """The ``finalizing`` announcement, built in ONE place.
 
@@ -5581,6 +5733,8 @@ async def _apply_live_recovery(
     api_key: str,
     announce: Optional[Callable[[float], None]] = None,
     announced_recovery_sec: float = 0.0,
+    solo_spool: Optional[dict] = None,
+    solo_gate: bool = False,
 ) -> dict:
     """Complete a ``final`` envelope from this backend's own audio spool.
 
@@ -5615,7 +5769,21 @@ async def _apply_live_recovery(
             # to be told so would put that cost on every one of them.
             # The byte count answers "how much audio is there" without
             # the read.
-            pcm=lambda: _recovery_spool_bytes(recovery),
+            #
+            # With Solo on, the audio is the FORWARDED copy and nothing
+            # else. The archive spool in ``recovery`` is the whole room
+            # (§1.2), and re-decoding it here put every voice back into
+            # the transcript after the gate had kept it off the wire —
+            # measured 2026-12-03: an 11 s take was forwarded 57% masked,
+            # and the saved transcript was restored from the raw spool by
+            # this very call. A missing forwarded copy is answered with
+            # no audio (the envelope stays unrepaired), never with the
+            # room.
+            pcm=(
+                (lambda: _solo_spool_bytes(solo_spool))
+                if solo_gate
+                else (lambda: _recovery_spool_bytes(recovery))
+            ),
             audio_sec=_recovery_spool_seconds(recovery),
             cfg=cfg,
             api_key=api_key,
@@ -6692,6 +6860,17 @@ async def _run_deepgram_live_session(
             # kept (marked above) for the renderer's own recovery (BW-11).
             logger.info("ws deepgram: client gone before finalize; recovery skipped")
             return
+        # No gate ran: the connect failed before the receive loop built
+        # one, so this spool is the whole room. With Solo on it must not
+        # be decoded — a transcript of everyone is worse than none, and
+        # the saved audio stays the owner's to re-transcribe deliberately.
+        solo_enabled = VOICE_PROFILES.enabled_slot() is not None
+        if solo_enabled:
+            logger.warning(
+                "ws deepgram: connect failed with Solo on; the archive spool "
+                "holds the whole room, so this take is not re-decoded and has "
+                "no transcript (the saved audio is untouched)"
+            )
         final_payload = await _apply_live_recovery(
             payload=final_payload,
             session=None,
@@ -6699,6 +6878,7 @@ async def _run_deepgram_live_session(
             cfg=dg_cfg,
             api_key=api_key,
             announce=lambda budget: _send_finalizing(budget, True),
+            solo_gate=solo_enabled,
         )
         # Every ``finalizing`` announcement reaches the renderer BEFORE
         # the envelope it bounds (BW-12).
@@ -6821,6 +7001,12 @@ async def _run_deepgram_live_session(
     pending_since: Optional[float] = None
     send_dropped_warned = False
 
+    #: The bytes this recording is allowed to reach a provider with, kept
+    #: beside the archive spool. The recovery pass re-decodes THIS, so a
+    #: window Solo refused cannot come back into the transcript through
+    #: the repair path. Opened only when a gate exists (see below).
+    solo_spool: Optional[dict] = None
+
     def _offer_pcm(data: bytes) -> None:
         """Hand captured audio to the sender. Never awaits, never blocks.
 
@@ -6836,6 +7022,10 @@ async def _run_deepgram_live_session(
         nonlocal send_dropped_bytes, swap_undelivered_bytes
         if not data:
             return
+        # Before the queue: audio dropped at the bound was never heard by
+        # the provider and the recovery pass is exactly what repairs that
+        # — but only with the gated copy, never the room's.
+        _record_solo_chunk(solo_spool, data)
         if (
             warm_probe_active
             and warm_probe_armed_at is None
@@ -6891,6 +7081,7 @@ async def _run_deepgram_live_session(
     gate = recording_voice_mask()
     if gate is not None:
         mask_worker = MaskWorker(gate, _offer_pcm, on_state=_publish_mask_state)
+        solo_spool = _open_solo_spool(recovery)
         logger.info("voice-mask: on for this recording")
 
     def _forward_pcm(data: bytes) -> None:
@@ -7339,6 +7530,9 @@ async def _run_deepgram_live_session(
                 await mask_worker.close()
             except Exception as e:  # pragma: no cover - teardown is best-effort
                 logger.warning("voice-mask: flush on finalize failed: %s", e)
+            # After close: every forwarded hop has reached ``_offer_pcm``,
+            # so the forwarded copy is complete and safe to read.
+            _close_solo_spool(solo_spool)
             clear_active_voice_mask()
             if mask_worker.degraded:
                 logger.warning(
@@ -7501,6 +7695,7 @@ async def _run_deepgram_live_session(
             # retained (marked) for the renderer's own recovery (BW-11).
             _mark_recovery_error(recovery)
             logger.info("ws deepgram: client gone before the envelope; recovery skipped")
+            _discard_solo_spool(solo_spool)
         else:
             final_payload = await _apply_live_recovery(
                 payload=final_payload,
@@ -7510,12 +7705,16 @@ async def _run_deepgram_live_session(
                 api_key=api_key,
                 announce=_announce_recovery_extension,
                 announced_recovery_sec=announced_recovery_sec,
+                # The repair pass reads the gate's own output, not the room.
+                solo_spool=solo_spool,
+                solo_gate=gate is not None,
             )
             # Envelope out FIRST (C4) — everything below is teardown the
             # client no longer waits on — and after every ``finalizing``
             # announcement it bounds (BW-12).
             await _join_finalizing_sends()
             await _ws_send_json(websocket, final_payload)
+            _discard_solo_spool(solo_spool)
 
         try:
             await session.shutdown(wait_timeout=3.0)

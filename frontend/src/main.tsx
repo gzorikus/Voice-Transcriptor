@@ -14300,6 +14300,10 @@ async function stopLive(
   const deepgramReachabilityHint = effectiveProvider === "deepgram";
   const modelValue = liveSnapshot.model;
   const sourceLiveText = getSessionCanonicalLiveSourceText(sessionUiToken);
+  // Solo was on for this take: the saved recording holds every voice in
+  // the room, so a stop that decodes it would hand the user everyone.
+  // The live reading is the only one the gate filtered.
+  const soloOnAtStop = voiceProfilesStatus.enabledSlot !== null;
   // The stop entry snapshot is intentionally not the SSOT: final/interim
   // events can still arrive while the socket drains and the audio is saved.
   let latestSourceLiveText = sourceLiveText;
@@ -15333,6 +15337,24 @@ async function stopLive(
         );
         transcriptRaw = normalizeTranscriptWhitespace(String(liveEnvelope?.text || "")).trim();
         transcriptSource = "envelope";
+      } else if (soloOnAtStop) {
+        // The full pass would decode the saved take, and Solo has just
+        // been told the take holds the room. Deliver the one reading the
+        // gate filtered instead of transcribing everyone.
+        const gated = latestSourceForSave().trim();
+        transcriptRaw = gated;
+        transcriptSource = gated ? "live-gated" : "none";
+        console.log(
+          `[trace stopLive] Solo on: saved recording not decoded ` +
+          `(adoption rejected: ${decision.reason}) ${traceTextStats("gated", gated)}`,
+        );
+        patchCurrentRecordingSummary({
+          title: provisionalTitle,
+          status: gated
+            ? "Solo: delivered the live reading it let through. The saved audio was not decoded because it holds every voice in the room."
+            : "Solo: there was no reading to deliver. The saved audio was not decoded because it holds every voice in the room.",
+          tone: gated ? "success" : "warning",
+        }, sessionUiToken);
       } else {
         console.log(`[trace stopLive] full local pass (adoption rejected: ${decision.reason})`);
         const syncOut = await runLocalFinalPass();
@@ -15404,6 +15426,27 @@ async function stopLive(
           `[trace stopLive] envelope waitMs=${envelopeWaitMs.toFixed(0)} ` +
           `${traceTextStats("transcript", transcriptRaw)}`,
         );
+      } else if (soloOnAtStop) {
+        // No envelope to deliver. Decoding the saved recording here would
+        // transcribe every voice in the room — the exact leak Solo exists
+        // to close. The live reading is the one the gate filtered; it is
+        // what the stop delivers, and the saved audio stays unread.
+        const gated = latestSourceForSave().trim();
+        transcriptRaw = gated;
+        transcriptSource = gated ? "live-gated" : "none";
+        console.log(
+          `[trace stopLive] envelope missing while Solo is on ` +
+          `waitMs=${envelopeWaitMs.toFixed(0)} ` +
+          `reason="${envelope?.error || getLiveStreamError(sessionUiToken) || "no final envelope"}" ` +
+          `${traceTextStats("gated", gated)}`,
+        );
+        patchCurrentRecordingSummary({
+          title: provisionalTitle,
+          status: gated
+            ? "Solo: no final envelope. Delivered the live reading it let through; the saved audio was not re-decoded because it holds every voice in the room."
+            : "Solo: no final envelope and no live reading. The saved audio was not re-decoded because it holds every voice in the room.",
+          tone: gated ? "success" : "warning",
+        }, sessionUiToken);
       } else {
         // The ONLY fallback: no envelope reached us at all — the socket
         // closed or errored before or during the stop, or the deadline

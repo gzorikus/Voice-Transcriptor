@@ -189,6 +189,31 @@ class TheTakeOnDiskIsNotMaskedTests(unittest.TestCase):
                 f"{name} must build the one gate, not a second kind of it",
             )
 
+    def test_the_repair_pass_reads_what_the_gate_forwarded(self):
+        """A transcript repaired from the room is the room transcribed.
+
+        The archive spool is unfiltered on purpose, so the finalize-time
+        recovery must be handed the forwarded copy and must be told a gate
+        existed — otherwise it falls back to the archive and puts every
+        refused voice back into the envelope (measured 2026-12-03).
+        """
+        loop = self._loop("_run_deepgram_live_session")
+        self.assertIn(
+            "solo_spool = _open_solo_spool(recovery)",
+            loop,
+            "the provider loop must keep the gate's output beside the spool",
+        )
+        self.assertIn("_record_solo_chunk(solo_spool, data)", loop)
+        recovery_call = loop[loop.index("_apply_live_recovery("):]
+        self.assertIn("solo_spool=solo_spool", recovery_call)
+        self.assertIn("solo_gate=gate is not None", recovery_call)
+        self.assertIn("_close_solo_spool(solo_spool)", loop)
+        self.assertLess(
+            loop.index("await mask_worker.close()"),
+            loop.index("_close_solo_spool(solo_spool)"),
+            "the forwarded copy is complete only after the gate has flushed",
+        )
+
 
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()
