@@ -637,6 +637,107 @@ class DiarizedScorer:
         """The closest of the owner's versions, as one number."""
         return self._best_profile(vector)[1]
 
+#: The z a window needs against the enrolled track to open, and the z below
+#: which it closes. A z is "how much closer to the track than the average
+#: stranger", so the pair travels with the microphone. Measured 2026-12-03
+#: with a clean same-channel track on the labelled refs: the owner's windows
+#: sat at z 0.66-2.45 and an unrelated voice at -0.92..0.83.
+TRACK_OPEN_Z = 1.0
+#: No shrug band: a window that is not clearly the track is not forwarded.
+#: Measured 2026-12-03: with a 0.5 close the other voice kept 73% of its
+#: audio through the 0.5-1.0 band; with the band removed, 17.7%.
+TRACK_CLOSE_Z = TRACK_OPEN_Z
+
+
+class TrackScorer:
+    """Score every window against the enrolled voice, with the cohort as ruler.
+
+    This is the gate the owner asked for: not "who is talking in this room",
+    but "is this the voice I recorded". The track is the reference; the cohort
+    of other voices supplies the scale, so the verdict does not move with the
+    microphone or the day. A manual claim replaces the track for the rest of
+    the take, with the same ruler read against the claim.
+    """
+
+    def __init__(self, embedder, tracks, *, prototypes=None, cohort=None):
+        self._embedder = embedder
+        self._tracks = [
+            (int(slot), _unit(np.asarray(vector, dtype=np.float64).reshape(-1)))
+            for slot, vector in tracks
+        ]
+        self._prototypes = {}
+        for slot, items in (prototypes or {}).items():
+            self._prototypes[int(slot)] = [
+                _unit(np.asarray(item, dtype=np.float64).reshape(-1)) for item in items
+            ]
+        self._cohort = cohort if cohort is not None and len(cohort) else None
+        self._claimed: Optional[np.ndarray] = None
+        self._rulers: dict[Any, tuple[float, float]] = {}
+        self.last_tracks: dict[int, float] = {}
+        self.open_margin = DEFAULT_OPEN_MARGIN
+        self.close_margin = DEFAULT_CLOSE_MARGIN
+        self._last_margin: Optional[float] = None
+
+    def set_owner(self, vector: Sequence[float] | np.ndarray) -> None:
+        """Take a voice the owner claimed as this recording's reference."""
+        self._claimed = _unit(np.asarray(vector, dtype=np.float64).reshape(-1))
+
+    @property
+    def claimed(self) -> bool:
+        return self._claimed is not None
+
+    @property
+    def ready_for_verdict(self) -> bool:
+        return True
+
+    @property
+    def last_margin(self) -> Optional[float]:
+        return self._last_margin
+
+    def __call__(self, window: bytes) -> Optional[float]:
+        vector = self._embedder.embed(window)
+        if vector is None:
+            return None
+        if self._claimed is not None:
+            raw = float(np.dot(vector, self._claimed))
+            self.last_tracks = {
+                slot: float(np.dot(vector, track)) for slot, track in self._tracks
+            }
+            score = self._z(raw, self._claimed, "claim")
+        else:
+            scores: dict[int, float] = {}
+            best = -1e9
+            best_ref: Optional[np.ndarray] = None
+            best_slot: Any = "track"
+            for slot, track in self._tracks:
+                raw = float(np.dot(vector, track))
+                for prototype in self._prototypes.get(slot, ()):
+                    raw = max(raw, float(np.dot(vector, prototype)))
+                scores[slot] = raw
+                if raw > best:
+                    best, best_ref, best_slot = raw, track, slot
+            self.last_tracks = scores
+            if best_ref is None:
+                self._last_margin = -1.0
+                return -1.0
+            score = self._z(best, best_ref, best_slot)
+        self._last_margin = score
+        return float(score)
+
+    def _z(self, raw: float, reference: np.ndarray, key: Any) -> float:
+        if self._cohort is None:
+            return raw
+        ruler = self._rulers.get(key)
+        if ruler is None:
+            against = self._cohort @ reference
+            ruler = (float(against.mean()), float(against.std()))
+            self._rulers[key] = ruler
+        mean, spread = ruler
+        if spread <= 1e-9:
+            return raw
+        return (raw - mean) / spread
+
+
 __all__ = [
     "DEFAULT_CLOSE_MARGIN",
     "DEFAULT_OPEN_MARGIN",
@@ -644,6 +745,9 @@ __all__ = [
     "DiarizedScorer",
     "MIN_WINDOWS",
     "SAME_VOICE_COSINE",
+    "TRACK_CLOSE_Z",
     "TRACK_FLOOR",
+    "TRACK_OPEN_Z",
     "SessionDiarizer",
+    "TrackScorer",
 ]

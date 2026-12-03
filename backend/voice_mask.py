@@ -404,11 +404,18 @@ class VoiceMask:
             return b""
         if len(data) <= keep:
             return data
-        samples = np.frombuffer(data, dtype="<i2").astype(np.float64)
+        # Only the last 30 s are considered. The press comes right after the
+        # owner speaks; scanning the whole take picked the loudest ten
+        # seconds anywhere in it, which in a shared room is often somebody
+        # else. Thirty seconds covers the phrase and the press.
+        scan = data[-min(len(data), 30 * self._rate_hz * 2) :]
+        if len(scan) <= keep:
+            return scan
+        samples = np.frombuffer(scan, dtype="<i2").astype(np.float64)
         frame = max(1, self._rate_hz // 2)
         count = samples.size // frame
         if count <= 1:
-            return data[-keep:]
+            return scan[-keep:]
         energy = np.array(
             [
                 float(
@@ -423,10 +430,10 @@ class VoiceMask:
         )
         window = max(1, (keep // 2) // frame)
         if count <= window:
-            return data[-keep:]
+            return scan[-keep:]
         totals = np.convolve(energy, np.ones(window, dtype=np.float64), mode="valid")
         start = int(np.argmax(totals)) * frame * 2
-        return data[start : start + keep]
+        return scan[start : start + keep]
 
     def feed(self, data: bytes) -> List[bytes]:
         """Take PCM16LE, return whole hops that may now leave."""

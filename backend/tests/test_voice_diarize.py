@@ -22,6 +22,7 @@ from backend.voice_diarize import (
     SAME_VOICE_COSINE,
     DiarizedScorer,
     SessionDiarizer,
+    TrackScorer,
 )
 
 
@@ -289,3 +290,44 @@ class TheCohortTests(unittest.TestCase):
         cohort = np.stack([owner] * 5 + [other] * 20)
         scorer = DiarizedScorer(FakeEmbedder([]), owner, cohort=cohort)
         self.assertEqual(scorer._cohort.shape[0], 20)
+
+
+class TrackScorerTests(unittest.TestCase):
+    """The enrolled voice is the reference; the cohort is only the ruler."""
+
+    @staticmethod
+    def cohort_against(owner, mean_cos: float = 0.25, spread: float = 0.08, count: int = 200):
+        """Strangers at a realistic distance from the owner, not orthogonal."""
+        rng = np.random.default_rng(7)
+        rows = []
+        for _ in range(count):
+            noise = rng.normal(size=32)
+            noise -= owner * float(np.dot(noise, owner))
+            noise /= np.linalg.norm(noise)
+            target = float(np.clip(mean_cos + rng.normal(scale=spread), -0.9, 0.9))
+            rows.append(target * owner + np.sqrt(1.0 - target * target) * noise)
+        return np.stack([row / np.linalg.norm(row) for row in rows])
+
+    def test_the_enrolled_voice_opens_and_a_stranger_does_not(self):
+        owner, stranger = unit(1), unit(9)
+        scorer = TrackScorer(
+            FakeEmbedder([owner, stranger]), [(1, owner)], cohort=self.cohort_against(owner)
+        )
+        self.assertGreater(float(scorer(None)), 1.0)
+        self.assertLess(float(scorer(None)), 0.5)
+
+    def test_a_claim_replaces_the_enrolled_track(self):
+        owner, claimed = unit(1), unit(7)
+        scorer = TrackScorer(
+            FakeEmbedder([claimed, owner]), [(1, owner)], cohort=self.cohort_against(owner)
+        )
+        scorer.set_owner(claimed)
+        claimed_score = float(scorer(None))
+        owner_score = float(scorer(None))
+        self.assertGreater(claimed_score, 1.0)
+        self.assertLess(owner_score, claimed_score)
+
+    def test_a_window_below_the_track_is_refused(self):
+        owner = unit(1)
+        scorer = TrackScorer(FakeEmbedder([unit(9)]), [(1, owner)], cohort=self.cohort_against(owner))
+        self.assertLess(float(scorer(None)), 0.5)

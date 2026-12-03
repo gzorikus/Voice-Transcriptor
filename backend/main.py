@@ -9929,22 +9929,18 @@ def recording_voice_mask() -> Optional[VoiceMask]:
         )
         return None
     embedder = SpeakerEmbedder(model)
-    # The frame test is the session's own level (§4.3), not a constant: a
-    # fixed floor classified this desk's speech as room and left the gate
-    # unable to refuse anything.
-    from backend.voice_mask import VERDICT_INTERVAL_MS, thresholds_for_floor
+    from backend.voice_mask import VERDICT_INTERVAL_MS
 
-    # The score is the cosine to the take's OPENING voice, not to a track
-    # from another session and not a z against an impostor cohort. Measured
-    # on this desk 2026-12-03 with the labelled refs: the stored profile
-    # scored its own owner at 0.20-0.22 and an unrelated voice at
-    # 0.12-0.16; across every candidate model the equal-error rate was
-    # 18-23%. A rule with that error cannot be fixed by a threshold. The
-    # first voice of the take is the one the person who pressed Record is
-    # speaking in, and it is the same microphone and room for the rest of
-    # it — measured on a labelled two-voice mixture, the owner kept 98-99%
-    # of his audio and the other speaker 0-16%. A manual claim still wins.
-    from backend.voice_diarize import DiarizedScorer
+    # The score is the z of this window's cosine to the ENROLLED VOICE against
+    # the cohort's cosines to that same track: "is this closer to my recorded
+    # voice than the average stranger is?" The track is the reference; the
+    # cohort only stops a microphone or a day from moving the line. Measured
+    # on this desk 2026-12-03 with a clean same-channel track: the owner sat
+    # at z 0.66-2.45, the other voice at -0.92..0.83 — while the earlier
+    # "opening voice of the take" rule scored a whole conversation as one
+    # voice and kept the gate open for 199 s.
+    from backend.voice_diarize import TRACK_CLOSE_Z, TRACK_OPEN_Z, TrackScorer
+
     # Every learned track is a version of the owner's voice, so every one of
     # them counts: a window that matches any is his. Choosing a track before
     # the room is even heard was a guess, and a wrong guess withheld him.
@@ -9952,38 +9948,16 @@ def recording_voice_mask() -> Optional[VoiceMask]:
     tracks = [(slot, entry.vector) for slot, entry in sorted(learned.items())] or [
         (slot, profile.vector)
     ]
-    # Each track brings the pair derived from its own take, so the absolute
-    # floor below which the room gets no vote is the voice's own number.
-    closes = {
-        slot: (float(entry.close_at) if 0.0 < float(entry.close_at) < float(entry.open_at) else thresholds_from_floor(entry.self_floor)[1])
-        for slot, entry in sorted(learned.items())
-    }
-    prototypes = {
-        slot: [tuple(item) for item in entry.prototypes]
-        for slot, entry in sorted(learned.items())
-        if entry.prototypes
-    }
-    # The cohort is not the per-window ruler any more (§4.5's z pair is
-    # retired with it): it answers one question, once — is the take's
-    # opening voice the enrolled owner at all (voice_diarize.BOOT_MIN_Z).
+    # The mean track only. The prototypes were the identity's other versions,
+    # but a prototype from a take that held the room is a second way to say
+    # "the room is him": measured 2026-12-03, the other voice kept 73% with
+    # prototypes against 17.7% without. A clean track does not need them.
     from backend.voice_cohort import load as load_cohort
 
     cohort = load_cohort(DATA_DIR / "voice_cohort.json")
-    scorer = DiarizedScorer(
-        embedder,
-        tracks,
-        closes=closes,
-        prototypes=prototypes,
-        cohort=cohort,
-        voiced=_opening_audible,
-    )
-    # One scale: the boot/claim score is a cosine. 0.5 means "as close to
-    # the take's opening voice as to a different one", measured on the
-    # labelled mixture at a half-unit gap. A hand-tuned pair still wins.
-    tuned_open = float(getattr(profile, "open_at", 0.0) or 0.0)
-    tuned_close = float(getattr(profile, "close_at", 0.0) or 0.0)
-    if 0.0 < tuned_close <= tuned_open:
-        open_at, close_at = tuned_open, tuned_close
+    scorer = TrackScorer(embedder, tracks, cohort=cohort)
+    if cohort is not None and len(cohort):
+        open_at, close_at = TRACK_OPEN_Z, TRACK_CLOSE_Z
     else:
         open_at, close_at = scorer.open_margin, scorer.close_margin
     global _ACTIVE_VOICE_MASK
