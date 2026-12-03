@@ -62,6 +62,17 @@ class ClaimSaveTests(unittest.TestCase):
         self.assertEqual(saved.name, "я сегодня")
         np.testing.assert_allclose(saved.as_vector(), unit(3).astype(np.float32), atol=1e-6)
 
+    def test_the_claimed_voice_becomes_the_enabled_track(self):
+        # The press is the owner saying "this is me now": it must replace
+        # whatever track was enabled, or the next take is judged by the old
+        # voice and the press changes nothing.
+        self.store.save(1, "old", unit(2))
+        self.store.set_enabled(1)
+        main._ACTIVE_VOICE_CLAIM[0] = claimed(unit(3))
+        payload = main.save_claimed_voice(payload={"name": "new"})
+        self.assertEqual(payload["saved_slot"], 2)
+        self.assertEqual(self.store.enabled_slot(), 2)
+
     def test_a_full_store_refuses_the_save_instead_of_overwriting(self):
         for slot in range(1, SLOTS + 1):
             self.store.save(slot, f"track {slot}", unit(slot + 10))

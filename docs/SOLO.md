@@ -48,50 +48,52 @@ zeros.
 
 ## 3. How the gate decides
 
-3.1 **The take's own opening voice is the reference.** The first three judged
-windows (about three seconds) become the session owner; every later window is
-scored by its cosine to that voice. The take's microphone, room and channel are
-the same for the whole recording, which is the one comparison that does not move
-between sessions. A manual *That is me* press replaces the opening reference and
-outranks it for the rest of the take.
-3.2 **The opening must be the enrolled owner.** The mean of those three windows
-is read against the cohort of other voices, with the track as the reference
-(`_boot_is_owner`): it must sit at z ≥ 0.5 above the average stranger
-(`BOOT_MIN_Z`). An opening that sits with the strangers refuses the whole take;
-nothing is transcribed rather than the room.
-3.3 **A claim needs no opening.** The press can come on the first window, and
-the tuner uses the same path with the slot's profile as the claim.
-3.4 **Every window is judged.** The session level test is used only to build the
-opening reference. Once the take has its opening, no window is skipped as
-"silence": a voice across the room is exactly what that level test calls
-unvoiced, and skipping it forwarded his whole turn untouched (measured
-2026-12-03: 184 of 184 hops kept while the scorer refused him at 0.2–0.3).
+3.1 **The reference is the enrolled voice.** Every window is scored by its
+cosine to the track the owner saved, read as a z against the cohort of other
+voices: "closer to my recorded voice than the average stranger is". The track
+decides; the cohort only fixes the scale, so a microphone or a day cannot move
+the line. This is the gate the owner asked for: not who is talking in the room,
+but whether this is the voice he recorded.
+3.2 **A claim replaces the track** for the rest of the take, and the name step
+makes that voice the enabled track. The press keeps the clearest ten seconds of
+the **last thirty**, not the loudest ten seconds anywhere in the take: a press
+after speaking must not pull an earlier neighbour.
+3.3 **No shrug band.** `TRACK_OPEN_Z` and `TRACK_CLOSE_Z` are both 1.0: a window
+that is not clearly the track is not forwarded. Measured 2026-12-03 on the
+labelled refs: with a 0.5 close the other voice kept 73% of its audio through
+the 0.5?1.0 band; without the band, 17.7%.
+3.4 **Every window is judged.** The session level test is not a skip test: a
+voice across the room is exactly what it calls unvoiced. Skipping those hops
+forwarded 184 of 184 of the other speaker's hops while the scorer was refusing
+him at 0.2?0.3 (measured 2026-12-03).
 3.5 **A hop in a refused window is zeroed whether or not the level test calls it
 voiced.** Zeroing room tone costs nothing; forwarding a refused turn costs the
 feature.
-3.6 **The split looks at six seconds, not a minute.** A minute kept the owner in
-the buffer after he stopped and judged a stranger's whole turn against a room
-that no longer held him. Twelve windows re-form within a turn; the split is
-anchored to the opening voice.
-3.7 **The thresholds are the measured cosine pair** (`open 0.50`, `close 0.42`
-by default; a hand-tuned pair still wins). The cohort is not a per-window ruler:
-read that way it put the owner at −0.22 and a stranger at +0.24, and a take
-closed on its own owner.
+3.6 **Every learned track counts, but not its prototypes.** A window that
+matches any saved version is the owner's. The prototypes are not used as
+identity: a prototype from a take that held the room is a second way to say
+"the room is him" ? measured 2026-12-03, the other voice kept 73% with them
+against 17.7% without.
+3.7 **A track is a model of a voice, not of a room.** The enabled track was
+learned from a take that already held other voices: today's 269 s conversation
+scored z 1.29 against it (75% of windows at z ? 1), while the owner's own older
+recordings scored 0.10?0.30. It must be re-learned from a clean sample on the
+dictation microphone; with such a track the same conversation is refused.
 
 ## 4. Measured, on this desk
 
-4.1 Cross-session identity is weak on every model shipped here: on the seven
-labelled refs the equal-error rate of a stored-track comparison was 18–23%
-(CAM++ zh_en advanced, WeSpeaker CAM++/ResNet34, ERes2Net, TitaNet). The stored
-profile scored its own owner at 0.20–0.22 and an unrelated voice at 0.12–0.16.
-A hard per-window threshold cannot be made from that.
-4.2 The opening-voice check does separate them: on the same refs the owner's
-opening sat at z 0.65–1.37 against the track and every other voice at −0.11 to
-−0.70.
-4.3 A labelled two-voice mixture (22.8 s of the owner, 15.9 s of the other,
-repeated) through the live gate: the owner kept 85.7% and 88.2% of his audio,
-the other voice 9.4% and 6.7%. What leaks is the opening lookahead of a turn;
-what is cut is the owner's quietest windows.
+4.1 Cross-session identity with a stored track is weak on every model shipped
+here: on the seven labelled refs the equal-error rate was 18?23% (CAM++ zh_en
+advanced, WeSpeaker CAM++/ResNet34, ERes2Net, TitaNet). The stored profile
+scored its own owner at 0.20?0.22 and an unrelated voice at 0.12?0.16. A hard
+per-window threshold cannot be made from that.
+4.2 With a **clean same-channel track**, the cohort z separates: the owner's
+windows sat at 0.66?2.45 and an unrelated voice at ?0.92 to 0.83.
+4.3 Same clean track, live gate on the labelled refs: the 269 s conversation
+kept 6.2% of its audio (was 98.6% with the room-trained track and the
+opening-voice rule), the owner's own take 100%, another owner take 91.9%, the
+other voice 17.7% (was 73%). The remaining leak is the opening two seconds and
+the one-second tail at every turn.
 4.4 These numbers move with the microphone and the room. They are the record of
 one desk on one day, not constants: measure again before trusting them
 elsewhere.

@@ -9809,6 +9809,12 @@ def save_claimed_voice(
         # a hand to retune it.
         open_at, close_at = thresholds_from_agreement(float(claim.get("agreement") or 0.0))
         VOICE_PROFILES.set_thresholds(slot, open_at, close_at)
+        # The voice just claimed is the one the next take must be judged
+        # against: saving it into a free slot while another slot stayed
+        # enabled left the old (possibly room-trained) track deciding, so the
+        # press changed nothing the owner could hear. An explicit press
+        # outranks whatever was enabled before it.
+        VOICE_PROFILES.set_enabled(slot)
     except ProfileError as e:
         raise HTTPException(status_code=400, detail=_safe_error_text(e)) from None
     logger.info("claimed voice saved as track %s (%r)", slot, name)
