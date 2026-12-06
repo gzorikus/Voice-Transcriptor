@@ -9969,20 +9969,18 @@ def recording_voice_mask() -> Optional[VoiceMask]:
     global _ACTIVE_VOICE_MASK
     mask = VoiceMask(
         scorer,
-        # Once the take has its opening voice, every window is judged. The
-        # session level test is kept for the opening reference only: as a
-        # judge of "is this worth a verdict" it called the far speaker
-        # silence and forwarded his whole turn (2026-12-03).
+        # Every window is judged. The level test is not a skip test: a voice
+        # across the room is exactly what it calls unvoiced, and skipping those
+        # hops forwarded the other speaker's whole turn while the scorer was
+        # refusing him at 0.2-0.3 (2026-12-03).
         voiced=lambda _hop: True,
         open_at=open_at,
         close_at=close_at,
         verdict_interval_ms=VERDICT_INTERVAL_MS,
-        # The desk's own near field: a voiced hop far below the level the voice
-        # was learned at is somebody else in the room.
-        near_level_db=float(getattr(profile, "level_db", 0.0) or 0.0),
-        # A profile learned in this room separates the two voices by 0.20 per
-        # turn and 0.07 per window; one from another channel keeps the
-        # single-window rule that was measured for it.
+        # No level rule. The owner's own feedback (2026-12-06) is that it made
+        # him shout louder than the room: the voiceprint is the filter, and a
+        # quiet window is judged by its z against the track, not by its level.
+        near_level_db=0.0,
         turn_windows=1,
     )
     # Reachable by a press while this recording runs: "that's me" is the one
